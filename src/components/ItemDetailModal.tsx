@@ -1,0 +1,536 @@
+import { useEffect, useState } from 'react';
+import { Check, Heart, Loader2, Play, RotateCcw, X } from 'lucide-react';
+import {
+  formatTicksRemaining,
+  formatTicksToDuration,
+  getAudioLabel,
+  getItemDetail,
+  getItemImageUrl,
+  getSeasonEpisodes,
+  getSeriesSeasons,
+  getSimilarItems,
+  getVideoQualityLabel,
+  setFavoriteStatus,
+  setPlayedStatus,
+} from '../services/jellyfinApi';
+import { PREVIEW_EPISODES, PREVIEW_ITEMS, PREVIEW_SEASONS } from '../services/previewLibrary';
+import type { JellyfinItem, JellyfinSession } from '../types/jellyfin';
+import { MediaImage } from './MediaImage';
+
+interface ItemDetailModalProps {
+  item: JellyfinItem;
+  session: JellyfinSession;
+  onClose: () => void;
+  onPlay: (item: JellyfinItem, startPositionTicks?: number) => void;
+  onSelectItem: (item: JellyfinItem) => void;
+  onItemMutated: (updated: JellyfinItem) => void;
+}
+
+export function ItemDetailModal({
+  item,
+  session,
+  onClose,
+  onPlay,
+  onSelectItem,
+  onItemMutated,
+}: ItemDetailModalProps) {
+  const [detail, setDetail] = useState<JellyfinItem>(item);
+  const [seasons, setSeasons] = useState<JellyfinItem[]>([]);
+  const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const [episodes, setEpisodes] = useState<JellyfinItem[]>([]);
+  const [similar, setSimilar] = useState<JellyfinItem[]>([]);
+  const [loadingExtra, setLoadingExtra] = useState(false);
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [mutatingFav, setMutatingFav] = useState(false);
+  const [mutatingPlayed, setMutatingPlayed] = useState(false);
+
+  useEffect(() => {
+    setDetail(item);
+    setSeasons([]);
+    setSelectedSeasonId(null);
+    setEpisodes([]);
+    setSimilar([]);
+
+    let cancelled = false;
+
+    const loadAll = async () => {
+      setLoadingExtra(true);
+      try {
+        if (session.mode === 'preview') {
+          const found = PREVIEW_ITEMS.find((p) => p.Id === item.Id) ?? item;
+          if (!cancelled) setDetail(found);
+
+          if (found.Type === 'Series') {
+            const s = PREVIEW_SEASONS[found.Id] ?? [];
+            if (!cancelled) {
+              setSeasons(s);
+              if (s[0]) {
+                setSelectedSeasonId(s[0].Id);
+                setEpisodes(PREVIEW_EPISODES[s[0].Id] ?? []);
+              }
+            }
+          }
+          if (!cancelled) {
+            setSimilar(PREVIEW_ITEMS.filter((p) => p.Id !== found.Id));
+          }
+          return;
+        }
+
+        const [fullDetail, sim] = await Promise.all([
+          getItemDetail(session, item.Id).catch(() => item),
+          getSimilarItems(session, item.Id, 8).catch(() => []),
+        ]);
+        if (cancelled) return;
+        setDetail(fullDetail);
+        setSimilar(sim);
+
+        if (fullDetail.Type === 'Series') {
+          const seasonList = await getSeriesSeasons(session, fullDetail.Id).catch(() => []);
+          if (cancelled) return;
+          setSeasons(seasonList);
+          if (seasonList[0]) {
+            setSelectedSeasonId(seasonList[0].Id);
+            setLoadingEpisodes(true);
+            const eps = await getSeasonEpisodes(session, fullDetail.Id, seasonList[0].Id).catch(
+              () => []
+            );
+            if (!cancelled) {
+              setEpisodes(eps);
+              setLoadingEpisodes(false);
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setLoadingExtra(false);
+      }
+    };
+
+    void loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [item, session]);
+
+  const handleSelectSeason = async (seasonId: string) => {
+    setSelectedSeasonId(seasonId);
+    if (session.mode === 'preview') {
+      setEpisodes(PREVIEW_EPISODES[seasonId] ?? []);
+      return;
+    }
+    setLoadingEpisodes(true);
+    try {
+      const eps = await getSeasonEpisodes(session, detail.Id, seasonId);
+      setEpisodes(eps);
+    } finally {
+      setLoadingEpisodes(false);
+    }
+  };
+
+  const handleToggleFavorite = async () => {
+    const nextFav = !detail.UserData?.IsFavorite;
+    setMutatingFav(true);
+    try {
+      if (session.mode === 'live') {
+        await setFavoriteStatus(session, detail.Id, nextFav);
+      }
+      const updated: JellyfinItem = {
+        ...detail,
+        UserData: { ...detail.UserData, IsFavorite: nextFav },
+      };
+      setDetail(updated);
+      onItemMutated(updated);
+    } finally {
+      setMutatingFav(false);
+    }
+  };
+
+  const handleTogglePlayed = async () => {
+    const nextPlayed = !detail.UserData?.Played;
+    setMutatingPlayed(true);
+    try {
+      if (session.mode === 'live') {
+        await setPlayedStatus(session, detail.Id, nextPlayed);
+      }
+      const updated: JellyfinItem = {
+        ...detail,
+        UserData: {
+          ...detail.UserData,
+          Played: nextPlayed,
+          PlayedPercentage: nextPlayed ? 100 : 0,
+          PlaybackPositionTicks: nextPlayed ? detail.RunTimeTicks : 0,
+        },
+      };
+      setDetail(updated);
+      onItemMutated(updated);
+    } finally {
+      setMutatingPlayed(false);
+    }
+  };
+
+  const backdropUrl = getItemImageUrl(session, detail, 'Backdrop', 1400);
+  const posterUrl = getItemImageUrl(session, detail, 'Primary', 500);
+  const quality = getVideoQualityLabel(detail);
+  const audio = getAudioLabel(detail);
+  const resumeTicks = detail.UserData?.PlaybackPositionTicks ?? 0;
+  const hasResume =
+    detail.Type !== 'Series' &&
+    resumeTicks > 600_000_000 &&
+    (detail.UserData?.PlayedPercentage ?? 0) < 95;
+
+  const isFavorite = Boolean(detail.UserData?.IsFavorite);
+  const isPlayed = Boolean(detail.UserData?.Played);
+
+  const metaParts: string[] = [];
+  if (detail.ProductionYear) metaParts.push(String(detail.ProductionYear));
+  if (detail.OfficialRating) metaParts.push(detail.OfficialRating);
+  if (detail.RunTimeTicks && detail.Type !== 'Series') {
+    metaParts.push(formatTicksToDuration(detail.RunTimeTicks));
+  }
+  if (detail.CommunityRating) metaParts.push(`${detail.CommunityRating.toFixed(1)} ★`);
+  if (quality) metaParts.push(quality);
+  if (audio) metaParts.push(audio);
+
+  // Pick next playable episode when clicking Play on a Series
+  const primaryPlayTarget =
+    detail.Type === 'Series'
+      ? episodes.find((e) => !e.UserData?.Played) ?? episodes[0] ?? null
+      : detail;
+
+  const cast = (detail.People ?? []).filter((p) => p.Type === 'Actor').slice(0, 8);
+  const director = (detail.People ?? []).find((p) => p.Type === 'Director');
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={detail.Name}
+      data-modal-scope="true"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/80 backdrop-blur-sm md:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="relative w-full max-w-5xl max-h-[92vh] md:max-h-[90vh] overflow-y-auto no-scrollbar rounded-t-3xl md:rounded-2xl bg-[#0D0F14] border border-white/10 shadow-2xl">
+        {/* Mobile grab handle */}
+        <div className="md:hidden sticky top-0 z-20 flex justify-center pt-3 pb-1 bg-gradient-to-b from-[#0D0F14] to-transparent pointer-events-none">
+          <div className="w-10 h-1.5 rounded-full bg-white/25" />
+        </div>
+
+        {/* Close Button */}
+        <button
+          type="button"
+          data-focusable="true"
+          onClick={onClose}
+          aria-label="Close details"
+          className="absolute top-4 right-4 z-30 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-[#08090C]/80 hover:bg-[#181B22] border border-white/15 text-white transition-colors cursor-pointer"
+        >
+          <X className="h-5 w-5" aria-hidden="true" />
+        </button>
+
+        {/* Hero Backdrop Area */}
+        <div className="relative h-60 sm:h-72 md:h-80 w-full overflow-hidden">
+          <MediaImage
+            src={backdropUrl ?? posterUrl}
+            alt={detail.Name}
+            fallbackTitle={detail.Name}
+            loading="eager"
+            className="h-full w-full"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0D0F14] via-[#0D0F14]/55 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0D0F14]/85 via-transparent to-transparent" />
+        </div>
+
+        {/* Content Body */}
+        <div className="relative -mt-24 sm:-mt-28 px-5 sm:px-8 pb-10 space-y-8">
+          <div className="flex flex-col sm:flex-row gap-6 items-start">
+            {/* Poster Thumbnail (Desktop/Tablet) */}
+            <div className="hidden sm:block w-36 md:w-44 aspect-[2/3] rounded-xl overflow-hidden border border-white/10 bg-[#12141A] shrink-0 shadow-xl">
+              <MediaImage
+                src={posterUrl}
+                alt={detail.Name}
+                fallbackTitle={detail.Name}
+                className="h-full w-full"
+              />
+            </div>
+
+            <div className="flex-1 min-w-0 pt-2">
+              {detail.SeriesName && (
+                <p className="text-xs font-medium text-[#E5A93B] mb-1">
+                  {detail.SeriesName}
+                  {detail.ParentIndexNumber !== undefined && detail.IndexNumber !== undefined
+                    ? ` · Season ${detail.ParentIndexNumber}, Episode ${detail.IndexNumber}`
+                    : ''}
+                </p>
+              )}
+
+              <h2 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight text-white">
+                {detail.Name}
+              </h2>
+
+              {/* Unboxed Metadata Row */}
+              {metaParts.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#C8CDD8] tabular-nums">
+                  {metaParts.map((part, idx) => (
+                    <span key={`${part}-${idx}`} className="inline-flex items-center gap-2.5">
+                      {idx > 0 && (
+                        <span aria-hidden="true" className="text-white/30">
+                          ·
+                        </span>
+                      )}
+                      <span>{part}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Genres as quiet unboxed typography */}
+              {detail.Genres && detail.Genres.length > 0 && (
+                <p className="mt-1.5 text-xs text-[#9DA3B0]">
+                  {detail.Genres.join(' / ')}
+                  {director ? ` · Directed by ${director.Name}` : ''}
+                </p>
+              )}
+
+              {/* Action Controls */}
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                {primaryPlayTarget && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() =>
+                      onPlay(
+                        primaryPlayTarget,
+                        hasResume ? resumeTicks : primaryPlayTarget.UserData?.PlaybackPositionTicks
+                      )
+                    }
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#E5A93B] hover:bg-[#F0BC58] text-[#08090C] font-semibold text-sm px-6 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                    <span>
+                      {hasResume
+                        ? `Resume · ${formatTicksRemaining(detail.RunTimeTicks, resumeTicks)}`
+                        : detail.Type === 'Series' && primaryPlayTarget.IndexNumber !== undefined
+                          ? `Play S${primaryPlayTarget.ParentIndexNumber ?? 1} E${primaryPlayTarget.IndexNumber}`
+                          : 'Play'}
+                    </span>
+                  </button>
+                )}
+
+                {hasResume && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => onPlay(detail, 0)}
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#181B22] hover:bg-[#232732] border border-white/10 text-white font-medium text-sm px-4 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    <span>Start Over</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={mutatingFav}
+                  onClick={() => void handleToggleFavorite()}
+                  className={`min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-medium px-4 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isFavorite
+                      ? 'bg-[#E5A93B]/15 border-[#E5A93B]/40 text-[#E5A93B]'
+                      : 'bg-[#181B22] hover:bg-[#232732] border-white/10 text-[#C8CDD8]'
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isFavorite ? 'Favorited' : 'Favorite'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-focusable="true"
+                  disabled={mutatingPlayed}
+                  onClick={() => void handleTogglePlayed()}
+                  className={`min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-medium px-4 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isPlayed
+                      ? 'bg-white/15 border-white/25 text-white'
+                      : 'bg-[#181B22] hover:bg-[#232732] border-white/10 text-[#C8CDD8]'
+                  }`}
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  <span>{isPlayed ? 'Watched' : 'Mark Watched'}</span>
+                </button>
+              </div>
+
+              {detail.Overview && (
+                <p className="mt-5 text-sm sm:text-base text-[#C8CDD8] leading-relaxed max-w-3xl">
+                  {detail.Overview}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Series Seasons & Episodes */}
+          {detail.Type === 'Series' && (
+            <section className="pt-6 border-t border-white/[0.08] space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <h3 className="font-display text-lg font-semibold text-white">Episodes</h3>
+                {seasons.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 rounded-xl bg-[#14171F] border border-white/[0.08]">
+                    {seasons.map((season) => {
+                      const active = season.Id === selectedSeasonId;
+                      return (
+                        <button
+                          key={season.Id}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => void handleSelectSeason(season.Id)}
+                          className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#E5A93B] text-[#08090C]'
+                              : 'text-[#9DA3B0] hover:text-white'
+                          }`}
+                        >
+                          {season.Name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {loadingEpisodes || loadingExtra ? (
+                <div className="py-10 flex items-center justify-center text-[#9DA3B0] gap-2 text-sm">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E5A93B]" />
+                  <span>Loading episodes</span>
+                </div>
+              ) : episodes.length === 0 ? (
+                <p className="text-sm text-[#9DA3B0] py-4">No episodes found for this season.</p>
+              ) : (
+                <div className="divide-y divide-white/[0.06]">
+                  {episodes.map((ep) => {
+                    const epImg = getItemImageUrl(session, ep, 'Primary', 480);
+                    const epProgress = ep.UserData?.PlayedPercentage ?? 0;
+                    const epPlayed = Boolean(ep.UserData?.Played);
+                    return (
+                      <button
+                        key={ep.Id}
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => onPlay(ep, ep.UserData?.PlaybackPositionTicks)}
+                        className="group w-full flex flex-col sm:flex-row items-start sm:items-center gap-4 py-4 px-2 -mx-2 rounded-xl hover:bg-white/[0.04] transition-colors text-left cursor-pointer"
+                      >
+                        <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-[#12141A] border border-white/[0.08] shrink-0">
+                          <MediaImage
+                            src={epImg}
+                            alt={ep.Name}
+                            fallbackTitle={ep.Name}
+                            className="h-full w-full"
+                          />
+                          <div className="absolute inset-0 bg-black/25 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+                            <span className="h-9 w-9 rounded-full bg-[#E5A93B] text-[#08090C] flex items-center justify-center opacity-85 group-hover:opacity-100 transition-opacity">
+                              <Play className="h-4 w-4 fill-current ml-0.5" aria-hidden="true" />
+                            </span>
+                          </div>
+                          {epProgress > 0 && epProgress < 98 && (
+                            <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+                              <div
+                                className="h-full bg-[#E5A93B]"
+                                style={{ width: `${Math.max(4, epProgress)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 text-xs text-[#9DA3B0] tabular-nums">
+                            <span>Episode {ep.IndexNumber ?? '-'}</span>
+                            {ep.RunTimeTicks && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatTicksToDuration(ep.RunTimeTicks)}</span>
+                              </>
+                            )}
+                            {epPlayed && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-[#E5A93B]">Watched</span>
+                              </>
+                            )}
+                          </div>
+                          <div className="text-sm sm:text-base font-semibold text-white mt-0.5 truncate">
+                            {ep.Name}
+                          </div>
+                          {ep.Overview && (
+                            <p className="text-xs sm:text-sm text-[#9DA3B0] mt-1 line-clamp-2 leading-relaxed">
+                              {ep.Overview}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Cast */}
+          {cast.length > 0 && (
+            <section className="pt-6 border-t border-white/[0.08] space-y-3">
+              <h3 className="font-display text-base font-semibold text-white">Cast</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {cast.map((person) => (
+                  <div
+                    key={`${person.Id}-${person.Name}`}
+                    className="rounded-xl bg-[#12141A] border border-white/[0.06] px-3.5 py-3"
+                  >
+                    <div className="text-sm font-medium text-white truncate">{person.Name}</div>
+                    {person.Role && (
+                      <div className="text-xs text-[#9DA3B0] truncate mt-0.5">{person.Role}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Similar Titles */}
+          {similar.length > 0 && (
+            <section className="pt-6 border-t border-white/[0.08] space-y-4">
+              <h3 className="font-display text-base font-semibold text-white">More Like This</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                {similar.slice(0, 4).map((simItem) => (
+                  <button
+                    key={simItem.Id}
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => onSelectItem(simItem)}
+                    className="group text-left rounded-xl focus:outline-none cursor-pointer"
+                  >
+                    <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#12141A] border border-white/[0.08]">
+                      <MediaImage
+                        src={getItemImageUrl(session, simItem, 'Primary', 360)}
+                        alt={simItem.Name}
+                        fallbackTitle={simItem.Name}
+                        className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
+                    </div>
+                    <div className="mt-2 text-sm font-medium text-white truncate">
+                      {simItem.Name}
+                    </div>
+                    {simItem.ProductionYear && (
+                      <div className="text-xs text-[#9DA3B0] tabular-nums">
+                        {simItem.ProductionYear}
+                      </div>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

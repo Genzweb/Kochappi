@@ -1,0 +1,6 @@
+{
+  "name": "Kino for Jellyfin",
+  "description": "A modern cinema-grade Jellyfin client built for 10-foot Smart TV remote navigation and one-handed mobile touch browsing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

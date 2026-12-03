@@ -1,0 +1,17 @@
+{
+  "name": "KochappiMovies",
+  "short_name": "KochappiMovies",
+  "description": "Modern TV and mobile Jellyfin streaming client for KochappiMovies.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08090C",
+  "theme_color": "#08090C",
+  "icons": [
+    {
+      "src": "/assets/aistudio/file_0000000000348208b5e729fac5d479f4_2c19ccd6.png",
+      "sizes": "1254x1254",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
