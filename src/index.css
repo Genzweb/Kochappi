@@ -1,25 +1,40 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --theme-bg: #050C1B;
+  --theme-surface: #0A162B;
+  --theme-elevated: #102240;
+  --theme-accent: #00DFC2;
+  --theme-accent-hover: #1CF0D5;
+  --theme-accent-fg: #04101D;
+  --theme-accent-glow: rgba(0, 223, 194, 0.35);
+  --theme-gradient: linear-gradient(90deg, #00B8FF 0%, #00DFC2 55%, #00F59B 100%);
+}
+
 @theme {
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-cinema-bg: #08090C;
-  --color-cinema-surface: #12141A;
-  --color-cinema-elevated: #181B22;
-  --color-cinema-amber: #E5A93B;
-  --color-cinema-amber-hover: #F0BC58;
+  --color-cinema-bg: var(--theme-bg);
+  --color-cinema-surface: var(--theme-surface);
+  --color-cinema-elevated: var(--theme-elevated);
+  --color-cinema-accent: var(--theme-accent);
+  --color-cinema-accent-hover: var(--theme-accent-hover);
+  --color-cinema-accent-fg: var(--theme-accent-fg);
 }
 
 @layer base {
   html,
   body {
-    background-color: #08090C;
+    background-color: var(--theme-bg);
     color: #F4F4F6;
     font-family: var(--font-sans);
     letter-spacing: 0.01em;
     overscroll-behavior-y: none;
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 260ms ease;
   }
 
   h1,
@@ -30,14 +45,60 @@
     text-wrap: balance;
   }
 
-  /* High-visibility focus ring optimized for 10-foot Smart TV remote & keyboard navigation */
+  /* Android TV / 10-foot Smart TV crisp high-contrast focus treatment */
+  [data-focusable="true"] {
+    will-change: transform;
+    transition:
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease;
+  }
+
   [data-focusable="true"]:focus-visible,
   [data-tv-focus="true"] {
-    outline: 2px solid #FFFFFF;
+    outline: 2.5px solid #FFFFFF;
     outline-offset: 3px;
-    box-shadow: 0 0 0 6px rgba(229, 169, 59, 0.25);
-    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow:
+      0 14px 36px -8px rgba(0, 0, 0, 0.85),
+      0 0 0 6px var(--theme-accent-glow);
+    z-index: 10;
   }
+}
+
+/* Primary theme gradient button helper */
+.theme-cta-btn {
+  background: var(--theme-gradient);
+  color: var(--theme-accent-fg);
+  box-shadow: 0 8px 26px -6px var(--theme-accent-glow);
+}
+
+.theme-cta-btn:hover {
+  filter: brightness(1.07);
+}
+
+/* Reference Midnight Brick Wall background for the Login screen */
+.midnight-brick-bg {
+  background-color: #040B1A;
+  background-image:
+    radial-gradient(ellipse 68% 45% at 50% 0%, rgba(255, 224, 158, 0.24) 0%, rgba(16, 48, 96, 0.14) 38%, transparent 72%),
+    radial-gradient(ellipse 90% 70% at 50% 60%, rgba(0, 148, 255, 0.14) 0%, transparent 70%),
+    linear-gradient(180deg, rgba(6, 17, 38, 0.15) 0%, rgba(3, 8, 20, 0.85) 100%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.035) 0px,
+      rgba(255, 255, 255, 0.035) 1px,
+      transparent 1px,
+      transparent 28px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 1px,
+      transparent 1px,
+      transparent 64px
+    );
 }
 
 /* Custom horizontal carousel scrollbars hidden cleanly */
@@ -50,19 +111,34 @@
   scrollbar-width: none;
 }
 
-/* Mobile safe-area helper */
+.cinema-rail-scroll {
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+}
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Subtitle styling inside native video element */
 video::cue {
-  background-color: rgba(8, 9, 12, 0.82);
+  background-color: rgba(5, 10, 20, 0.8);
   color: #FFFFFF;
   font-family: "Manrope", system-ui, sans-serif;
-  font-size: 1.05em;
   line-height: 1.45;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+}
+
+.sub-size-sm video::cue {
+  font-size: 0.92em;
+}
+
+.sub-size-md video::cue {
+  font-size: 1.15em;
+}
+
+.sub-size-lg video::cue {
+  font-size: 1.45em;
 }
 
 @media (prefers-reduced-motion: reduce) {

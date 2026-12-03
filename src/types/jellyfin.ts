@@ -88,6 +88,12 @@ export interface JellyfinUserData {
   UnplayedItemCount?: number;
 }
 
+export interface JellyfinChapter {
+  StartPositionTicks: number;
+  Name?: string;
+  ImageTag?: string;
+}
+
 export interface JellyfinItem {
   Id: string;
   Name: string;
@@ -105,6 +111,7 @@ export interface JellyfinItem {
   Genres?: string[];
   Studios?: Array<{ Name: string; Id?: string }>;
   People?: JellyfinPerson[];
+  Chapters?: JellyfinChapter[];
   SeriesId?: string;
   SeriesName?: string;
   SeasonId?: string;

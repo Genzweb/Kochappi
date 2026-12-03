@@ -1,207 +1,290 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   Monitor,
-  Play,
   QrCode,
   Server,
   Smartphone,
   Trash2,
   User,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   authenticateByName,
   authenticateWithQuickConnect,
-  getPublicUsers,
   getSavedServers,
-  getUserAvatarUrl,
   initiateQuickConnect,
+  persistSession,
   pingJellyfinServer,
   pollQuickConnect,
   removeServerBookmark,
   saveServerBookmark,
 } from '../services/jellyfinApi';
-import { PREVIEW_HERO_BACKDROP } from '../services/previewLibrary';
 import type {
   JellyfinPublicSystemInfo,
-  JellyfinPublicUser,
   JellyfinQuickConnectResult,
   JellyfinSession,
   SavedServerBookmark,
 } from '../types/jellyfin';
-import { MediaImage } from './MediaImage';
+import type { AppEdition } from '../utils/appEdition';
+import { CreatorCredit } from './CreatorCredit';
 
-interface ServerConnectScreenProps {
-  onAuthenticated: (session: JellyfinSession) => void;
-  onEnterPreview: () => void;
-  onCancel?: () => void;
+const BRAND_LOGO_SRC = '/assets/aistudio/file_00000000fa948211ad3ddc31e46a5f66_08b77206.png';
+
+interface ValidatedServer {
+  serverUrl: string;
+  useProxy: boolean;
+  info: JellyfinPublicSystemInfo;
+  quickConnectEnabled: boolean;
 }
 
-type AuthTab = 'credentials' | 'quickconnect';
+interface ServerConnectScreenProps {
+  edition: AppEdition;
+  onChangeEdition: (next: AppEdition) => void;
+  onAuthenticated: (session: JellyfinSession, rememberMe: boolean) => void;
+  onEnterPreview: () => void;
+  onCancel?: () => void;
+  prefillUsername?: string;
+  prefillServerUrl?: string;
+}
 
 export function ServerConnectScreen({
+  edition,
+  onChangeEdition,
   onAuthenticated,
   onEnterPreview,
   onCancel,
+  prefillUsername,
+  prefillServerUrl,
 }: ServerConnectScreenProps) {
   const [savedServers, setSavedServers] = useState<SavedServerBookmark[]>(() => getSavedServers());
-  const [serverInput, setServerInput] = useState(() => savedServers[0]?.url ?? '');
+  const [serverInput, setServerInput] = useState(
+    () => prefillServerUrl ?? savedServers[0]?.url ?? ''
+  );
+
+  // Step 1: Server validation -> Step 2: Choose Username/Password OR Link with Code
   const [step, setStep] = useState<'server' | 'auth'>('server');
+  const [validatedServer, setValidatedServer] = useState<ValidatedServer | null>(null);
+  const [authMethod, setAuthMethod] = useState<'password' | 'code'>('password');
 
-  const [verifiedUrl, setVerifiedUrl] = useState('');
-  const [verifiedUseProxy, setVerifiedUseProxy] = useState(false);
-  const [serverInfo, setServerInfo] = useState<JellyfinPublicSystemInfo | null>(null);
-  const [quickConnectAvailable, setQuickConnectAvailable] = useState(false);
-  const [publicUsers, setPublicUsers] = useState<JellyfinPublicUser[]>([]);
-
-  const [authTab, setAuthTab] = useState<AuthTab>('credentials');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => prefillUsername ?? '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
+  const [showForgotHint, setShowForgotHint] = useState(false);
 
   const [quickConnect, setQuickConnect] = useState<JellyfinQuickConnectResult | null>(null);
   const [qcLoading, setQcLoading] = useState(false);
   const qcTimerRef = useRef<number | null>(null);
+  const swipeStartXRef = useRef<number | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Stop Quick Connect polling cleanly on unmount or tab change
-  useEffect(() => {
-    return () => {
-      if (qcTimerRef.current) window.clearInterval(qcTimerRef.current);
-    };
-  }, []);
-
-  const stopQuickConnectPolling = () => {
+  const stopQuickConnectPolling = useCallback(() => {
     if (qcTimerRef.current) {
       window.clearInterval(qcTimerRef.current);
       qcTimerRef.current = null;
     }
-  };
-
-  const handleConnectServer = async (targetUrl?: string) => {
-    const raw = (targetUrl ?? serverInput).trim();
-    setError(null);
-    setBusy(true);
-    try {
-      const { serverUrl, useProxy, info, quickConnectEnabled } = await pingJellyfinServer(raw);
-      setVerifiedUrl(serverUrl);
-      setVerifiedUseProxy(useProxy);
-      setServerInfo(info);
-      setQuickConnectAvailable(quickConnectEnabled);
-      setServerInput(serverUrl);
-
-      const bookmark = savedServers.find((s) => s.url === serverUrl);
-      if (bookmark?.lastUsername) {
-        setUsername(bookmark.lastUsername);
-      }
-
-      const users = await getPublicUsers(serverUrl, useProxy);
-      setPublicUsers(users);
-      setAuthTab(quickConnectEnabled ? 'quickconnect' : 'credentials');
-      setStep('auth');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach media server.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const startQuickConnect = async () => {
-    if (!verifiedUrl || !serverInfo) return;
-    stopQuickConnectPolling();
-    setError(null);
-    setQcLoading(true);
-    try {
-      const result = await initiateQuickConnect(verifiedUrl, verifiedUseProxy);
-      setQuickConnect(result);
-
-      qcTimerRef.current = window.setInterval(async () => {
-        try {
-          const status = await pollQuickConnect(verifiedUrl, result.Secret, verifiedUseProxy);
-          if (status.Authenticated) {
-            stopQuickConnectPolling();
-            const session = await authenticateWithQuickConnect(
-              verifiedUrl,
-              result.Secret,
-              serverInfo,
-              verifiedUseProxy
-            );
-            setSavedServers(
-              saveServerBookmark({
-                url: verifiedUrl,
-                serverName: serverInfo.ServerName,
-                lastUsername: session.userName,
-                lastConnectedAt: new Date().toISOString(),
-              })
-            );
-            onAuthenticated(session);
-          }
-        } catch {
-          // Keep polling until code expires or user refreshes
-        }
-      }, 3000);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Quick Connect could not be started on this server. Try signing in with your username and password.'
-      );
-      setAuthTab('credentials');
-    } finally {
-      setQcLoading(false);
-    }
-  };
+  }, []);
 
   useEffect(() => {
-    if (step === 'auth' && authTab === 'quickconnect' && quickConnectAvailable) {
-      void startQuickConnect();
-    } else {
-      stopQuickConnectPolling();
-      setQuickConnect(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, authTab, quickConnectAvailable]);
+    return () => stopQuickConnectPolling();
+  }, [stopQuickConnectPolling]);
 
-  const handleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!verifiedUrl || !serverInfo) return;
-    if (!username.trim()) {
-      setError('Enter your username.');
-      return;
-    }
-    setError(null);
-    setBusy(true);
-    try {
-      const session = await authenticateByName(
-        verifiedUrl,
-        username,
-        password,
-        serverInfo,
-        verifiedUseProxy
-      );
+  const completeSignIn = useCallback(
+    async (session: JellyfinSession, serverInfo: JellyfinPublicSystemInfo) => {
       setSavedServers(
         saveServerBookmark({
-          url: verifiedUrl,
+          url: session.serverUrl,
           serverName: serverInfo.ServerName,
           lastUsername: session.userName,
           lastConnectedAt: new Date().toISOString(),
         })
       );
-      onAuthenticated(session);
+      if (rememberMe) {
+        await persistSession(session);
+      }
+      onAuthenticated(session, rememberMe);
+    },
+    [onAuthenticated, rememberMe]
+  );
+
+  const beginQuickConnectFor = useCallback(
+    async (server: ValidatedServer) => {
+      if (!server.quickConnectEnabled) {
+        setError('Link with Code is not enabled on this server. Sign in with Username & Password.');
+        setAuthMethod('password');
+        return;
+      }
+
+      stopQuickConnectPolling();
+      setError(null);
+      setAuthMethod('code');
+      setQcLoading(true);
+      setQuickConnect(null);
+
+      try {
+        const result = await initiateQuickConnect(server.serverUrl, server.useProxy);
+        setQuickConnect(result);
+
+        qcTimerRef.current = window.setInterval(async () => {
+          try {
+            const status = await pollQuickConnect(server.serverUrl, result.Secret, server.useProxy);
+            if (status.Authenticated) {
+              stopQuickConnectPolling();
+              const session = await authenticateWithQuickConnect(
+                server.serverUrl,
+                result.Secret,
+                server.info,
+                server.useProxy
+              );
+              await completeSignIn(session, server.info);
+            }
+          } catch {
+            // Keep polling until approved
+          }
+        }, 3000);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not generate a link code.');
+        setAuthMethod('password');
+      } finally {
+        setQcLoading(false);
+      }
+    },
+    [completeSignIn, stopQuickConnectPolling]
+  );
+
+  const validateAndProceed = useCallback(
+    async (rawAddress: string, presetUser?: string) => {
+      const trimmed = rawAddress.trim();
+      if (!trimmed) {
+        setError('Enter your server address to continue.');
+        return;
+      }
+
+      setBusy(true);
+      setError(null);
+      try {
+        const result = await pingJellyfinServer(trimmed);
+        setServerInput(result.serverUrl);
+        setValidatedServer(result);
+        setStep('auth');
+        setQuickConnect(null);
+        stopQuickConnectPolling();
+
+        if (presetUser) {
+          setUsername(presetUser);
+        } else {
+          const matchingBookmark = savedServers.find((s) => s.url === result.serverUrl);
+          if (matchingBookmark?.lastUsername && !username) {
+            setUsername(matchingBookmark.lastUsername);
+          }
+        }
+
+        // TV edition defaults directly to Link with Code when supported (remote friendly); Mobile defaults to Password
+        if (edition === 'tv' && result.quickConnectEnabled && !presetUser) {
+          void beginQuickConnectFor(result);
+        } else {
+          setAuthMethod('password');
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach that server. Check the address and try again.'
+        );
+      } finally {
+        setBusy(false);
+      }
+    },
+    [beginQuickConnectFor, edition, savedServers, stopQuickConnectPolling, username]
+  );
+
+  // If switching to another user from "Who's Watching?", auto-validate the known server and jump to auth
+  useEffect(() => {
+    if (prefillServerUrl && prefillUsername) {
+      void validateAndProceed(prefillServerUrl, prefillUsername);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleServerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await validateAndProceed(serverInput);
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validatedServer) {
+      setStep('server');
+      return;
+    }
+    setError(null);
+    setShowForgotHint(false);
+
+    if (!username.trim()) {
+      setError('Enter your username.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const session = await authenticateByName(
+        validatedServer.serverUrl,
+        username,
+        password,
+        validatedServer.info,
+        validatedServer.useProxy
+      );
+      await completeSignIn(session, validatedServer.info);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRemoveBookmark = (url: string) => {
-    setSavedServers(removeServerBookmark(url));
+  const startQuickConnectMode = async () => {
+    if (!validatedServer) return;
+    await beginQuickConnectFor(validatedServer);
+  };
+
+  const handleSwitchToPassword = () => {
+    stopQuickConnectPolling();
+    setAuthMethod('password');
+    setError(null);
+  };
+
+  const handleBackToServer = () => {
+    stopQuickConnectPolling();
+    setStep('server');
+    setAuthMethod('password');
+    setQuickConnect(null);
+    setError(null);
+  };
+
+  const handleSwipeStart = (clientX: number) => {
+    swipeStartXRef.current = clientX;
+  };
+
+  const handleSwipeEnd = (clientX: number) => {
+    if (swipeStartXRef.current === null) return;
+    const delta = clientX - swipeStartXRef.current;
+    swipeStartXRef.current = null;
+    if (step === 'auth' && authMethod === 'password' && delta > 36) {
+      void startQuickConnectMode();
+    } else if (step === 'auth' && authMethod === 'code' && delta < -36) {
+      handleSwitchToPassword();
+    }
   };
 
   const formattedCode = quickConnect?.Code
@@ -209,410 +292,516 @@ export function ServerConnectScreen({
     : '';
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-[#F4F4F6] flex flex-col">
-      {/* Main 2-column Cinema Split */}
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 items-stretch">
-        {/* Left: Connection Workspace */}
-        <section className="lg:col-span-5 xl:col-span-5 flex flex-col justify-between px-6 py-8 sm:px-10 md:px-14 lg:py-12">
-          <div>
-            {/* Brand Header */}
-            <div className="flex items-center justify-between gap-4 mb-10">
-              <img
-                src="/assets/aistudio/file_000000005c08820895dd51affaca556f_97377975.png"
-                alt="KochappiMovies"
-                referrerPolicy="no-referrer"
-                className="h-11 sm:h-12 w-auto object-contain"
-              />
-              {onCancel && (
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={onCancel}
-                  className="min-h-[44px] px-4 py-2 text-sm font-medium text-[#9DA3B0] hover:text-white transition-colors rounded-lg whitespace-nowrap shrink-0"
-                >
-                  Back
-                </button>
-              )}
-            </div>
+    <div className="midnight-brick-bg relative min-h-screen w-full flex flex-col items-center justify-between px-4 py-8 sm:py-10 overflow-hidden select-none">
+      {/* Overhead Architectural Wall Sconce Fixture casting warm light down onto card */}
+      <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center">
+        <div className="w-36 sm:w-44 h-9 rounded-b-lg bg-gradient-to-b from-[#161B26] via-[#262C38] to-[#11151E] border-x border-b border-white/15 shadow-2xl flex items-end justify-center pb-1.5">
+          <div className="w-24 sm:w-28 h-2.5 rounded-full bg-[#FFF4D6] shadow-[0_6px_32px_12px_rgba(255,214,138,0.65)]" />
+        </div>
+        <div
+          className="w-[340px] sm:w-[440px] h-40 -mt-1 opacity-85"
+          style={{
+            background:
+              'radial-gradient(ellipse 60% 85% at 50% 0%, rgba(255, 224, 158, 0.34) 0%, rgba(255, 200, 120, 0.08) 48%, transparent 80%)',
+          }}
+        />
+      </div>
 
+      {/* Top Spacer */}
+      <div className="h-4 shrink-0" aria-hidden="true" />
+
+      {/* Center Content Stack */}
+      <div className="relative z-20 w-full flex flex-col items-center my-auto py-4">
+        {/* Updated KochappiMovies Brand Logo */}
+        <div className="mb-4 flex items-center justify-center">
+          <img
+            src={BRAND_LOGO_SRC}
+            alt="KochappiMovies"
+            referrerPolicy="no-referrer"
+            className="h-12 sm:h-14 w-auto object-contain drop-shadow-[0_6px_22px_rgba(0,0,0,0.75)]"
+          />
+        </div>
+
+        {/* Separate TV Version / Mobile Version Switcher */}
+        <div className="mb-5 inline-flex items-center gap-1 p-1 rounded-full bg-[#07142B]/85 backdrop-blur-xl border border-white/15 shadow-lg">
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => onChangeEdition('tv')}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+              edition === 'tv'
+                ? 'bg-gradient-to-r from-[#00B4FF] to-[#00E5B4] text-[#04111E] shadow-sm'
+                : 'text-[#A8C4E0] hover:text-white'
+            }`}
+          >
+            <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>TV Version</span>
+          </button>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => onChangeEdition('mobile')}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+              edition === 'mobile'
+                ? 'bg-gradient-to-r from-[#00B4FF] to-[#00E5B4] text-[#04111E] shadow-sm'
+                : 'text-[#A8C4E0] hover:text-white'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Mobile Version</span>
+          </button>
+        </div>
+
+        {/* Main Frosted Glass Card (Exact Midnight Reference Proportions & Glow) */}
+        <motion.div
+          initial={{ opacity: 0, y: 18, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          className="relative w-full max-w-[420px] rounded-[22px] bg-gradient-to-b from-[#0E1E38]/82 via-[#08152B]/88 to-[#051024]/92 backdrop-blur-2xl border border-[#24A9FF]/40 shadow-[0_0_50px_rgba(0,145,255,0.22),0_28px_60px_rgba(0,0,0,0.75)] px-7 py-8 sm:px-9 sm:py-9 overflow-hidden"
+        >
+          {/* Top warm lamp edge sheen */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-56 h-[2px] bg-gradient-to-r from-transparent via-[#FFE8B6]/80 to-transparent"
+          />
+
+          {onCancel && (
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={onCancel}
+              className="absolute top-4 right-4 min-h-[40px] px-3 text-xs font-medium text-[#7AA7D6] hover:text-white transition-colors rounded-lg cursor-pointer"
+            >
+              Back
+            </button>
+          )}
+
+          <AnimatePresence mode="wait">
             {step === 'server' ? (
-              <div className="max-w-md">
-                <p className="text-xs font-medium text-[#E5A93B] mb-2">KochappiMovies</p>
-                <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white leading-[1.15] mb-3">
-                  Your media library, built for TV and mobile.
+              /* STEP 1: Ask ONLY for Server Details */
+              <motion.div
+                key="server-step"
+                initial={{ opacity: 0, x: -18 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -18 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <h1 className="font-display text-center text-3xl sm:text-[38px] font-bold tracking-tight bg-gradient-to-r from-[#00B8FF] via-[#00E1C6] to-[#00F59B] bg-clip-text text-transparent mb-2">
+                  Connect Server
                 </h1>
-                <p className="text-sm sm:text-base text-[#9DA3B0] leading-relaxed mb-8">
-                  Connect to your server for Direct Play, adaptive HLS streaming, Quick Connect,
-                  and living-room D-pad navigation.
+                <p className="text-center text-xs sm:text-[13px] text-[#A8BCD6] mb-7">
+                  Enter your server address to verify and sign in.
                 </p>
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleConnectServer();
-                  }}
-                  className="space-y-4"
-                >
-                  <div>
-                    <label
-                      htmlFor="jellyfin-server-url"
-                      className="block text-xs font-medium text-[#C8CDD8] mb-2"
-                    >
-                      Server Address
-                    </label>
-                    <div className="relative">
-                      <Server
-                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6B7280]"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="jellyfin-server-url"
-                        type="text"
-                        inputMode="url"
-                        autoComplete="url"
-                        data-focusable="true"
-                        placeholder="https://media.yourdomain.com or http://server-ip:8096"
-                        value={serverInput}
-                        onChange={(e) => setServerInput(e.target.value)}
-                        className="w-full min-h-[48px] pl-10 pr-4 py-3 rounded-xl bg-[#12141A] border border-white/10 text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93B]"
-                      />
-                    </div>
-                    <p className="mt-2 text-xs text-[#6B7280]">
-                      Supports HTTPS domains, Tailscale, Cloudflare Tunnel, or local LAN addresses.
-                    </p>
+                <form onSubmit={handleServerSubmit} className="space-y-4">
+                  <div className="relative">
+                    <Server
+                      className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-[18px] w-[18px] text-[#00C4FF]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="server-address-input"
+                      type="text"
+                      inputMode="url"
+                      autoComplete="url"
+                      data-focusable="true"
+                      data-auto-focus="true"
+                      placeholder="Server URL (e.g. http://ip:8096)"
+                      value={serverInput}
+                      onChange={(e) => setServerInput(e.target.value)}
+                      className="w-full min-h-[52px] pl-12 pr-5 py-3 rounded-full bg-[#091830]/65 border border-white/25 text-[15px] text-white placeholder:text-white/60 focus:outline-none focus:border-[#00C4FF] transition-colors"
+                    />
                   </div>
+
+                  {savedServers.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <p className="text-[11px] font-medium text-[#7EA2C8] px-1">Saved Servers</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {savedServers.map((bookmark) => (
+                          <div
+                            key={bookmark.url}
+                            className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] border border-white/12 pl-3.5 pr-1.5 py-1 text-xs text-[#C7DCF4]"
+                          >
+                            <button
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => void validateAndProceed(bookmark.url)}
+                              className="hover:text-white transition-colors cursor-pointer truncate max-w-[190px]"
+                            >
+                              {bookmark.serverName}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSavedServers(removeServerBookmark(bookmark.url))}
+                              aria-label={`Remove ${bookmark.serverName}`}
+                              className="p-1 text-white/40 hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs leading-relaxed text-red-200"
+                      className="rounded-xl bg-red-500/15 border border-red-400/35 px-4 py-2.5 text-xs leading-relaxed text-red-200"
                     >
                       {error}
                     </div>
                   )}
 
-                  <div className="flex flex-col sm:flex-row gap-3 pt-1">
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      data-focusable="true"
-                      className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] hover:bg-[#F0BC58] disabled:opacity-60 text-[#08090C] font-semibold text-sm px-5 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {busy ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                          <span>Connecting</span>
-                        </>
-                      ) : (
-                        <>
-                          <span>Connect Server</span>
-                          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      data-focusable="true"
-                      onClick={onEnterPreview}
-                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#181B22] hover:bg-[#222630] border border-white/10 text-white font-medium text-sm px-5 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Play className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
-                      <span>Preview Interface</span>
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    data-focusable="true"
+                    className="w-full min-h-[52px] mt-1 inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#00B4FF] via-[#00DEC4] to-[#00F59B] hover:brightness-110 active:scale-[0.99] disabled:opacity-65 text-[#04111E] font-display font-bold text-base shadow-[0_6px_28px_rgba(0,222,196,0.38)] transition-all cursor-pointer"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                        <span>Validating Server…</span>
+                      </>
+                    ) : (
+                      <span>Continue</span>
+                    )}
+                  </button>
                 </form>
 
-                {/* Saved Server Bookmarks */}
-                {savedServers.length > 0 && (
-                  <div className="mt-8 pt-6 border-t border-white/[0.08]">
-                    <h2 className="text-xs font-medium text-[#9DA3B0] mb-3">Saved Servers</h2>
-                    <div className="space-y-2">
-                      {savedServers.map((bookmark) => (
-                        <div
-                          key={bookmark.url}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#12141A] border border-white/[0.07] px-3.5 py-2.5"
-                        >
-                          <button
-                            type="button"
-                            data-focusable="true"
-                            onClick={() => void handleConnectServer(bookmark.url)}
-                            className="flex-1 min-h-[40px] text-left rounded-lg px-1 focus:outline-none cursor-pointer"
-                          >
-                            <div className="text-sm font-medium text-white truncate">
-                              {bookmark.serverName}
-                            </div>
-                            <div className="text-xs text-[#6B7280] truncate">
-                              {bookmark.url}
-                              {bookmark.lastUsername ? ` · ${bookmark.lastUsername}` : ''}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            data-focusable="true"
-                            onClick={() => handleRemoveBookmark(bookmark.url)}
-                            aria-label={`Remove ${bookmark.serverName}`}
-                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#6B7280] hover:text-red-400 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="max-w-md">
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => {
-                    stopQuickConnectPolling();
-                    setStep('server');
-                    setError(null);
-                  }}
-                  className="inline-flex items-center gap-2 min-h-[44px] text-sm font-medium text-[#9DA3B0] hover:text-white mb-4 transition-colors cursor-pointer"
-                >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  <span>Change Server</span>
-                </button>
-
-                <div className="mb-6">
-                  <div className="flex items-center gap-2 text-xs text-[#E5A93B] mb-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      Connected · Server {serverInfo?.Version}
+                <div className="mt-6 text-center text-xs sm:text-[13px] text-[#B8C7DD]">
+                  <span>Want to look around first? </span>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={onEnterPreview}
+                    className="font-semibold text-[#00EAAC] hover:text-[#4EFFC9] transition-colors cursor-pointer"
+                  >
+                    Preview App
+                  </button>
+                </div>
+              </motion.div>
+            ) : authMethod === 'password' ? (
+              /* STEP 2A: Validated Server -> Username & Password Login + Option to Link with Code */
+              <motion.div
+                key="auth-password-pane"
+                initial={{ opacity: 0, x: 18 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -18 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                {/* Validated Server Indicator & Back to Step 1 */}
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 mb-5 rounded-full bg-white/[0.05] border border-[#00DFC2]/25 text-xs">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleBackToServer}
+                    className="inline-flex items-center gap-1.5 text-[#9DC3E6] hover:text-white transition-colors min-w-0 cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 text-[#00C4FF] shrink-0" aria-hidden="true" />
+                    <span className="truncate font-medium text-white">
+                      {validatedServer?.info.ServerName ?? 'Server Connected'}
                     </span>
-                  </div>
-                  <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                    {serverInfo?.ServerName}
-                  </h1>
-                  <p className="text-xs text-[#6B7280] mt-1 truncate">{verifiedUrl}</p>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleBackToServer}
+                    className="text-[#00E5B4] hover:text-white font-semibold shrink-0 cursor-pointer"
+                  >
+                    Change
+                  </button>
                 </div>
 
-                {/* Auth Mode Segmented Tabs */}
-                {quickConnectAvailable && (
-                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#12141A] border border-white/[0.08] mb-6">
+                {/* Gradient Login Title */}
+                <h1 className="font-display text-center text-4xl sm:text-[42px] font-bold tracking-tight bg-gradient-to-r from-[#00B8FF] via-[#00E1C6] to-[#00F59B] bg-clip-text text-transparent mb-5">
+                  Login
+                </h1>
+
+                {/* Explicit Choice Between Password & Link with Code */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 mb-5 rounded-full bg-[#061329]/80 border border-white/12">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleSwitchToPassword}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#00B4FF] to-[#00E5B4] text-[#04111E] text-xs font-bold cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => void startQuickConnectMode()}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold text-[#A8C4E0] hover:text-white transition-colors cursor-pointer"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Link with Code</span>
+                  </button>
+                </div>
+
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  {/* Rounded Username Input */}
+                  <div className="relative">
+                    <User
+                      className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-[18px] w-[18px] text-[#00C4FF]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="login-username"
+                      type="text"
+                      autoComplete="username"
+                      data-focusable="true"
+                      data-auto-focus="true"
+                      placeholder="Username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      className="w-full min-h-[52px] pl-12 pr-5 py-3 rounded-full bg-[#091830]/65 border border-white/25 text-[15px] text-white placeholder:text-white/65 focus:outline-none focus:border-[#00C4FF] transition-colors"
+                    />
+                  </div>
+
+                  {/* Rounded Password Input with Mint Lock + Cyan Eye Toggle */}
+                  <div className="relative">
+                    <Lock
+                      className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-[18px] w-[18px] text-[#00E8A4]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      data-focusable="true"
+                      placeholder="Password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full min-h-[52px] pl-12 pr-12 py-3 rounded-full bg-[#091830]/65 border border-white/25 text-[15px] text-white placeholder:text-white/65 focus:outline-none focus:border-[#00E8A4] transition-colors"
+                    />
                     <button
                       type="button"
                       data-focusable="true"
-                      onClick={() => setAuthTab('quickconnect')}
-                      className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                        authTab === 'quickconnect'
-                          ? 'bg-[#1F2430] text-white'
-                          : 'text-[#9DA3B0] hover:text-white'
-                      }`}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#00D0E8] hover:text-white transition-colors cursor-pointer"
                     >
-                      <QrCode className="h-4 w-4" aria-hidden="true" />
-                      <span>Quick Connect</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-focusable="true"
-                      onClick={() => setAuthTab('credentials')}
-                      className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                        authTab === 'credentials'
-                          ? 'bg-[#1F2430] text-white'
-                          : 'text-[#9DA3B0] hover:text-white'
-                      }`}
-                    >
-                      <KeyRound className="h-4 w-4" aria-hidden="true" />
-                      <span>Password</span>
+                      {showPassword ? (
+                        <EyeOff className="h-[18px] w-[18px]" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-[18px] w-[18px]" aria-hidden="true" />
+                      )}
                     </button>
                   </div>
-                )}
+
+                  {/* Remember Me + Forgot Password Row */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5 px-1 text-xs sm:text-[13px]">
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setRememberMe((prev) => !prev)}
+                      className="inline-flex items-center gap-2.5 min-h-[40px] text-[#DCE6F5] hover:text-white cursor-pointer"
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-[4px] border flex items-center justify-center transition-colors ${
+                          rememberMe
+                            ? 'bg-[#00DFC2] border-[#00DFC2] text-[#04101D]'
+                            : 'border-white/50 bg-transparent'
+                        }`}
+                      >
+                        {rememberMe && <Check className="h-3 w-3 stroke-[3]" aria-hidden="true" />}
+                      </span>
+                      <span>Remember me</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => setShowForgotHint((prev) => !prev)}
+                      className="min-h-[40px] text-[#17B8FF] hover:text-[#5AD2FF] font-medium transition-colors cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+
+                  {showForgotHint && (
+                    <p className="rounded-xl bg-[#0C2142]/80 border border-[#00B8FF]/25 px-3.5 py-2.5 text-xs text-[#B7D8F7] leading-relaxed">
+                      Passwords are managed on {validatedServer?.info.ServerName ?? 'your server'}.
+                      Ask your server admin to reset it, or use Link with Code below.
+                    </p>
+                  )}
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-xl bg-red-500/15 border border-red-400/35 px-4 py-2.5 text-xs leading-relaxed text-red-200"
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  {/* Signature Cyan-to-Mint Gradient Login Pill Button */}
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    data-focusable="true"
+                    className="w-full min-h-[52px] mt-1 inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#00B4FF] via-[#00DEC4] to-[#00F59B] hover:brightness-110 active:scale-[0.99] disabled:opacity-65 text-[#04111E] font-display font-bold text-base shadow-[0_6px_28px_rgba(0,222,196,0.38)] transition-all cursor-pointer"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                        <span>Signing in…</span>
+                      </>
+                    ) : (
+                      <span>Login</span>
+                    )}
+                  </button>
+                </form>
+
+                {/* Exact Reference Footer: SWIPE FOR CODE >>> */}
+                <div
+                  onPointerDown={(e) => handleSwipeStart(e.clientX)}
+                  onPointerUp={(e) => handleSwipeEnd(e.clientX)}
+                  className="mt-6 pt-1"
+                >
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => void startQuickConnectMode()}
+                    className="group w-full min-h-[44px] flex items-center justify-center gap-3 text-xs font-semibold tracking-[0.18em] text-[#45C7F2] hover:text-white transition-colors cursor-pointer"
+                  >
+                    <span className="h-[1.5px] w-14 bg-gradient-to-r from-transparent via-[#00C4FF]/80 to-[#00DFC2]" />
+                    <span className="whitespace-nowrap">SWIPE FOR CODE</span>
+                    <span className="h-[1.5px] w-5 bg-[#00DFC2]/70" />
+                    <span className="inline-flex items-center -space-x-1.5 text-[#00F0A4] group-hover:translate-x-1 transition-transform">
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      <ChevronRight className="h-4 w-4 opacity-85" aria-hidden="true" />
+                      <ChevronRight className="h-4 w-4 opacity-65" aria-hidden="true" />
+                    </span>
+                  </button>
+                </div>
+              </motion.div>
+            ) : (
+              /* STEP 2B: Validated Server -> Link with Code (Quick Connect) */
+              <motion.div
+                key="auth-code-pane"
+                initial={{ opacity: 0, x: 18 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 18 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                onPointerDown={(e) => handleSwipeStart(e.clientX)}
+                onPointerUp={(e) => handleSwipeEnd(e.clientX)}
+                className="text-center space-y-5"
+              >
+                {/* Validated Server Indicator */}
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-full bg-white/[0.05] border border-[#00DFC2]/25 text-xs">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleBackToServer}
+                    className="inline-flex items-center gap-1.5 text-[#9DC3E6] hover:text-white transition-colors min-w-0 cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 text-[#00C4FF] shrink-0" aria-hidden="true" />
+                    <span className="truncate font-medium text-white">
+                      {validatedServer?.info.ServerName ?? 'Server Connected'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleBackToServer}
+                    className="text-[#00E5B4] hover:text-white font-semibold shrink-0 cursor-pointer"
+                  >
+                    Change
+                  </button>
+                </div>
+
+                <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight bg-gradient-to-r from-[#00B8FF] via-[#00E1C6] to-[#00F59B] bg-clip-text text-transparent">
+                  Link with Code
+                </h1>
+
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-full bg-[#061329]/80 border border-white/12">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={handleSwitchToPassword}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold text-[#A8C4E0] hover:text-white transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => void startQuickConnectMode()}
+                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#00B4FF] to-[#00E5B4] text-[#04111E] text-xs font-bold cursor-pointer"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Link with Code</span>
+                  </button>
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#B8C7DD] leading-relaxed">
+                  Approve this 6-digit code on your phone or browser under{' '}
+                  <strong className="text-white font-semibold">
+                    {validatedServer?.info.ServerName ?? 'your server'}
+                  </strong>{' '}
+                  Quick Connect.
+                </p>
+
+                <div className="rounded-2xl bg-[#061329]/85 border border-[#00DFC2]/30 py-6 px-4">
+                  {qcLoading ? (
+                    <div className="py-3 flex items-center justify-center">
+                      <Loader2 className="h-7 w-7 animate-spin text-[#00DFC2]" />
+                    </div>
+                  ) : (
+                    <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold tracking-[0.24em] text-white">
+                      {formattedCode || '--- ---'}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-[#7EA4CB] mt-3">
+                    Waiting for approval · Signs in automatically
+                  </p>
+                </div>
 
                 {error && (
                   <div
                     role="alert"
-                    className="mb-4 rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-xs leading-relaxed text-red-200"
+                    className="rounded-xl bg-red-500/15 border border-red-400/35 px-4 py-2.5 text-xs leading-relaxed text-red-200"
                   >
                     {error}
                   </div>
                 )}
 
-                {authTab === 'quickconnect' && quickConnectAvailable ? (
-                  <div className="rounded-2xl bg-[#12141A] border border-white/[0.08] p-6 text-center">
-                    <p className="text-xs font-medium text-[#9DA3B0] mb-3">
-                      Enter this code on your phone or browser under Quick Connect to sign in
-                    </p>
-                    {qcLoading ? (
-                      <div className="py-8 flex items-center justify-center">
-                        <Loader2 className="h-6 w-6 animate-spin text-[#E5A93B]" />
-                      </div>
-                    ) : (
-                      <div className="font-mono tabular-nums text-4xl sm:text-5xl font-medium tracking-[0.22em] text-white py-4">
-                        {formattedCode || '--- ---'}
-                      </div>
-                    )}
-                    <p className="text-xs text-[#6B7280] mt-2">
-                      Waiting for approval · Refreshes automatically
-                    </p>
-                    <button
-                      type="button"
-                      data-focusable="true"
-                      onClick={() => void startQuickConnect()}
-                      className="mt-5 min-h-[44px] px-4 py-2 rounded-lg bg-[#181B22] hover:bg-[#222630] text-xs font-medium text-[#C8CDD8] transition-colors cursor-pointer"
-                    >
-                      Generate New Code
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-5">
-                    {/* Public User Avatars (ideal for TV one-click selection) */}
-                    {publicUsers.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium text-[#9DA3B0] mb-2.5">Select Profile</p>
-                        <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
-                          {publicUsers.map((user) => {
-                            const avatar = getUserAvatarUrl(
-                              verifiedUrl,
-                              user.Id,
-                              user.PrimaryImageTag,
-                              verifiedUseProxy
-                            );
-                            const selected =
-                              username.toLowerCase() === user.Name.toLowerCase();
-                            return (
-                              <button
-                                key={user.Id}
-                                type="button"
-                                data-focusable="true"
-                                onClick={() => setUsername(user.Name)}
-                                className={`flex flex-col items-center gap-1.5 min-w-[72px] p-2 rounded-xl border transition-colors cursor-pointer ${
-                                  selected
-                                    ? 'bg-[#1B1F29] border-[#E5A93B]'
-                                    : 'bg-[#12141A] border-white/[0.07] hover:border-white/20'
-                                }`}
-                              >
-                                {avatar ? (
-                                  <img
-                                    src={avatar}
-                                    alt={user.Name}
-                                    referrerPolicy="no-referrer"
-                                    className="h-11 w-11 rounded-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="h-11 w-11 rounded-full bg-[#1F2430] flex items-center justify-center text-[#9DA3B0]">
-                                    <User className="h-5 w-5" aria-hidden="true" />
-                                  </div>
-                                )}
-                                <span className="text-xs font-medium text-white truncate max-w-[68px]">
-                                  {user.Name}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => void startQuickConnectMode()}
+                  className="w-full min-h-[48px] rounded-full bg-gradient-to-r from-[#00B4FF] via-[#00DEC4] to-[#00F59B] text-[#04111E] font-display font-bold text-sm cursor-pointer"
+                >
+                  Generate New Code
+                </button>
 
-                    <form onSubmit={handleSignIn} className="space-y-4">
-                      <div>
-                        <label
-                          htmlFor="jf-username"
-                          className="block text-xs font-medium text-[#C8CDD8] mb-1.5"
-                        >
-                          Username
-                        </label>
-                        <input
-                          id="jf-username"
-                          type="text"
-                          autoComplete="username"
-                          data-focusable="true"
-                          value={username}
-                          onChange={(e) => setUsername(e.target.value)}
-                          placeholder="Enter username"
-                          className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#12141A] border border-white/10 text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93B]"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="jf-password"
-                          className="block text-xs font-medium text-[#C8CDD8] mb-1.5"
-                        >
-                          Password
-                        </label>
-                        <input
-                          id="jf-password"
-                          type="password"
-                          autoComplete="current-password"
-                          data-focusable="true"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Leave blank if no password is set"
-                          className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#12141A] border border-white/10 text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93B]"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        data-focusable="true"
-                        className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] hover:bg-[#F0BC58] disabled:opacity-60 text-[#08090C] font-semibold text-sm px-5 py-3 transition-colors cursor-pointer"
-                      >
-                        {busy ? (
-                          <>
-                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                            <span>Signing In</span>
-                          </>
-                        ) : (
-                          <span>Sign In to {serverInfo?.ServerName}</span>
-                        )}
-                      </button>
-                    </form>
-                  </div>
-                )}
-              </div>
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={handleSwitchToPassword}
+                  className="group w-full min-h-[44px] flex items-center justify-center gap-2.5 text-xs font-semibold tracking-[0.16em] text-[#45C7F2] hover:text-white transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center -space-x-1.5 text-[#00F0A4] group-hover:-translate-x-1 transition-transform">
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                    <ChevronLeft className="h-4 w-4 opacity-80" aria-hidden="true" />
+                  </span>
+                  <span>USE PASSWORD INSTEAD</span>
+                </button>
+              </motion.div>
             )}
-          </div>
+          </AnimatePresence>
+        </motion.div>
+      </div>
 
-          {/* Quiet Capability Footer */}
-          <div className="mt-10 pt-6 border-t border-white/[0.06] flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#6B7280]">
-            <span className="inline-flex items-center gap-1.5">
-              <Monitor className="h-3.5 w-3.5 text-[#9DA3B0]" aria-hidden="true" />
-              10-Foot TV Remote
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <Smartphone className="h-3.5 w-3.5 text-[#9DA3B0]" aria-hidden="true" />
-              Mobile Touch
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>Direct Play &amp; HLS</span>
-          </div>
-        </section>
-
-        {/* Right: Cinematic Showcase Visual (Matching Split Height) */}
-        <section className="hidden lg:block lg:col-span-7 xl:col-span-7 relative min-h-[540px] lg:h-full overflow-hidden border-l border-white/[0.06]">
-          <MediaImage
-            src={PREVIEW_HERO_BACKDROP}
-            alt="Orbital cinema showcase frame"
-            loading="eager"
-            className="h-full w-full"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/35 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#08090C]/80 via-transparent to-transparent" />
-
-          <div className="absolute bottom-12 left-12 right-12 max-w-xl">
-            <p className="text-xs font-medium text-[#E5A93B] mb-2">Living Room &amp; Pocket Ready</p>
-            <h2 className="font-display text-3xl font-bold tracking-tight text-white mb-3">
-              Seamless playback across every screen in your home.
-            </h2>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#C8CDD8]">
-              <span>Arrow-key D-pad focus</span>
-              <span aria-hidden="true">·</span>
-              <span>Quick Connect sign-in</span>
-              <span aria-hidden="true">·</span>
-              <span>Subtitles &amp; audio tracks</span>
-              <span aria-hidden="true">·</span>
-              <span>Real-time watch sync</span>
-            </div>
-          </div>
-        </section>
-      </main>
+      {/* Footer Credit on Login Page */}
+      <footer className="relative z-20 pt-6 pb-2">
+        <CreatorCredit />
+      </footer>
     </div>
   );
 }

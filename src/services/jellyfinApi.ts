@@ -405,7 +405,7 @@ export async function authenticateWithQuickConnect(
 }
 
 const STANDARD_FIELDS =
-  'Overview,Genres,CommunityRating,OfficialRating,RunTimeTicks,ProductionYear,MediaSources,MediaStreams,PrimaryImageAspectRatio,BasicSyncInfo,Studios,Taglines,People';
+  'Overview,Genres,CommunityRating,OfficialRating,RunTimeTicks,ProductionYear,MediaSources,MediaStreams,PrimaryImageAspectRatio,BasicSyncInfo,Studios,Taglines,People,Chapters';
 
 export async function getUserViews(session: JellyfinSession): Promise<JellyfinItem[]> {
   const res = await jellyfinFetch<JellyfinItemsResponse>(
@@ -1030,3 +1030,160 @@ export function getAudioLabel(item: JellyfinItem): string | null {
     (audio.Channels === 6 ? '5.1' : audio.Channels === 8 ? '7.1' : audio.Channels === 2 ? 'Stereo' : '');
   return [codec, layout].filter(Boolean).join(' ');
 }
+
+/* ---------- Persistent Encrypted HttpOnly Session ---------- */
+
+export async function restorePersistedSession(): Promise<JellyfinSession | null> {
+  try {
+    const res = await fetch('/api/session', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { session?: JellyfinSession | null };
+    if (data?.session && data.session.mode === 'live' && data.session.accessToken) {
+      return data.session;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function persistSession(session: JellyfinSession): Promise<void> {
+  if (session.mode !== 'live') return;
+  try {
+    await fetch('/api/session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'KochappiMovies',
+      },
+      body: JSON.stringify(session),
+    });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function clearPersistedSession(): Promise<void> {
+  try {
+    await fetch('/api/session', {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'KochappiMovies',
+      },
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
+/* ---------- Cast / Person Photos, Details & Filmography ---------- */
+
+export function getPersonImageUrl(
+  session: JellyfinSession,
+  personId: string,
+  primaryImageTag?: string,
+  maxWidth = 240
+): string | null {
+  if (session.mode === 'preview' || !personId) return null;
+  const base = buildServerBase(session.serverUrl, session.useProxy);
+  if (primaryImageTag) {
+    return `${base}/Items/${encodeURIComponent(personId)}/Images/Primary?maxWidth=${maxWidth}&quality=90&tag=${encodeURIComponent(primaryImageTag)}`;
+  }
+  return `${base}/Items/${encodeURIComponent(personId)}/Images/Primary?maxWidth=${maxWidth}&quality=90`;
+}
+
+export async function getPersonDetail(
+  session: JellyfinSession,
+  personId: string
+): Promise<JellyfinItem> {
+  return jellyfinFetch<JellyfinItem>(
+    session.serverUrl,
+    `/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(personId)}`,
+    { token: session.accessToken, useProxy: session.useProxy }
+  );
+}
+
+export async function getPersonFilmography(
+  session: JellyfinSession,
+  personId: string
+): Promise<JellyfinItem[]> {
+  const params = new URLSearchParams({
+    Recursive: 'true',
+    PersonIds: personId,
+    IncludeItemTypes: 'Movie,Series',
+    Fields: STANDARD_FIELDS,
+    SortBy: 'PremiereDate,SortName',
+    SortOrder: 'Descending',
+    Limit: '24',
+  });
+  const res = await jellyfinFetch<JellyfinItemsResponse>(
+    session.serverUrl,
+    `/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
+    { token: session.accessToken, useProxy: session.useProxy }
+  );
+  return res.Items ?? [];
+}
+
+/* ---------- Custom Profile Pictures (Server Upload + Local Cache) ---------- */
+
+const LOCAL_AVATAR_PREFIX = 'kochappi_profile_avatar_';
+
+export function getLocalProfileAvatar(userId: string): string | null {
+  try {
+    const val = localStorage.getItem(`${LOCAL_AVATAR_PREFIX}${userId}`);
+    if (
+      val &&
+      (val.startsWith('data:image/') ||
+        val.startsWith('/assets/') ||
+        val.startsWith('/src/assets/'))
+    ) {
+      return val;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLocalProfileAvatar(userId: string, avatarSrc: string | null): void {
+  try {
+    if (!avatarSrc) {
+      localStorage.removeItem(`${LOCAL_AVATAR_PREFIX}${userId}`);
+    } else {
+      localStorage.setItem(`${LOCAL_AVATAR_PREFIX}${userId}`, avatarSrc);
+    }
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export async function uploadUserProfileImage(
+  session: JellyfinSession,
+  userId: string,
+  jpegDataUrl: string
+): Promise<boolean> {
+  if (session.mode !== 'live') return false;
+  const commaIdx = jpegDataUrl.indexOf(',');
+  const base64Body = commaIdx >= 0 ? jpegDataUrl.slice(commaIdx + 1) : jpegDataUrl;
+  const base = buildServerBase(session.serverUrl, session.useProxy);
+  try {
+    const res = await fetch(`${base}/Users/${encodeURIComponent(userId)}/Images/Primary`, {
+      method: 'POST',
+      headers: {
+        Authorization: buildJellyfinAuthHeader(session.accessToken),
+        'Content-Type': 'image/jpeg',
+      },
+      body: base64Body,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+

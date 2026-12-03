@@ -97,7 +97,7 @@ export function SearchView({ session, onSelectItem }: SearchViewProps) {
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search titles, actors, or genres…"
           aria-label="Search library"
-          className="w-full min-h-[54px] pl-12 pr-12 py-3.5 rounded-2xl bg-[#12141A] border border-white/10 text-base text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93B]"
+          className="w-full min-h-[54px] pl-12 pr-12 py-3.5 rounded-2xl bg-[var(--theme-surface)] border border-white/10 text-base text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[var(--theme-accent)]"
         />
         {query && (
           <button
@@ -123,7 +123,7 @@ export function SearchView({ session, onSelectItem }: SearchViewProps) {
                 type="button"
                 data-focusable="true"
                 onClick={() => setQuery(term)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#12141A] hover:bg-[#1B1F2A] border border-white/[0.08] text-sm font-medium text-[#C8CDD8] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--theme-surface)] hover:bg-[var(--theme-elevated)] border border-white/[0.08] text-sm font-medium text-[#C8CDD8] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {term}
               </button>
@@ -134,7 +134,7 @@ export function SearchView({ session, onSelectItem }: SearchViewProps) {
 
       {loading && (
         <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#9DA3B0]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#E5A93B]" />
+          <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--theme-accent)' }} />
           <span>Searching library…</span>
         </div>
       )}
@@ -169,7 +169,7 @@ export function SearchView({ session, onSelectItem }: SearchViewProps) {
                   onClick={() => onSelectItem(item)}
                   className="group text-left rounded-xl focus:outline-none transition-transform duration-150 hover:scale-[1.02] focus-visible:scale-[1.03] cursor-pointer"
                 >
-                  <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#12141A] border border-white/[0.08]">
+                  <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[var(--theme-surface)] border border-white/[0.08]">
                     <MediaImage
                       src={img}
                       alt={item.Name}

@@ -4,6 +4,7 @@ interface SpatialNavigationOptions {
   enabled: boolean;
   onBack?: () => void;
   scopeSelector?: string;
+  autoFocusKey?: string;
 }
 
 function isEditableElement(el: Element | null): boolean {
@@ -21,26 +22,57 @@ function isElementVisible(el: HTMLElement): boolean {
 }
 
 /**
- * 10-foot Smart TV / D-pad spatial navigation hook.
- * Moves focus geometrically across all `[data-focusable="true"]` elements using Arrow keys,
- * and invokes `onBack` on Escape / Backspace when not focused inside a text input.
+ * Android TV & 10-foot Smart TV spatial D-pad navigation engine.
+ * - Supports Arrow keys, DPAD_CENTER ('Select'), Back / GoBack / BrowserBack / Escape
+ * - Smoothly glides horizontal rails and centers vertical rows like Netflix TV
+ * - Auto-focuses primary CTA when modals/views open in TV mode
  */
 export function useSpatialNavigation({
   enabled,
   onBack,
   scopeSelector,
+  autoFocusKey,
 }: SpatialNavigationOptions): void {
+  // Auto-focus primary action inside newly opened modal/drawer if user is navigating with keyboard/remote
+  useEffect(() => {
+    if (!enabled || !scopeSelector) return;
+    const timer = window.setTimeout(() => {
+      const root = document.querySelector(scopeSelector);
+      if (!root) return;
+      const target =
+        root.querySelector<HTMLElement>('[data-auto-focus="true"]:not([disabled])') ??
+        root.querySelector<HTMLElement>('[data-focusable="true"]:not([disabled])');
+      if (target && isElementVisible(target)) {
+        target.focus({ preventScroll: true });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [enabled, scopeSelector, autoFocusKey]);
+
   useEffect(() => {
     if (!enabled) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const active = document.activeElement as HTMLElement | null;
 
-      if (event.key === 'Escape' || (event.key === 'Backspace' && !isEditableElement(active))) {
+      // Android TV Back button aliases
+      if (
+        event.key === 'Escape' ||
+        event.key === 'GoBack' ||
+        event.key === 'BrowserBack' ||
+        (event.key === 'Backspace' && !isEditableElement(active))
+      ) {
         if (onBack) {
           event.preventDefault();
           onBack();
         }
+        return;
+      }
+
+      // Android TV DPAD_CENTER ('Select') triggers click cleanly
+      if (event.key === 'Select' && active && active.getAttribute('data-focusable') === 'true') {
+        event.preventDefault();
+        active.click();
         return;
       }
 
@@ -53,7 +85,6 @@ export function useSpatialNavigation({
         return;
       }
 
-      // Allow cursor movement inside text inputs unless pressing Up/Down to escape input
       if (isEditableElement(active)) {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           return;
@@ -70,16 +101,18 @@ export function useSpatialNavigation({
 
       event.preventDefault();
 
-      // If nothing focusable is active yet, focus the first candidate inside scope
       if (!active || !candidates.includes(active)) {
-        candidates[0].focus({ preventScroll: true });
-        candidates[0].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        const preferred =
+          candidates.find((c) => c.getAttribute('data-auto-focus') === 'true') ?? candidates[0];
+        preferred.focus({ preventScroll: true });
+        preferred.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
         return;
       }
 
       const currentRect = active.getBoundingClientRect();
       const cx = currentRect.left + currentRect.width / 2;
       const cy = currentRect.top + currentRect.height / 2;
+      const currentRail = active.closest<HTMLElement>('[data-rail-id]')?.dataset.railId;
 
       let bestCandidate: HTMLElement | null = null;
       let bestScore = Number.POSITIVE_INFINITY;
@@ -91,30 +124,37 @@ export function useSpatialNavigation({
         const ty = rect.top + rect.height / 2;
         const dx = tx - cx;
         const dy = ty - cy;
+        const candidateRail = candidate.closest<HTMLElement>('[data-rail-id]')?.dataset.railId;
 
         let primary = 0;
         let secondary = 0;
 
         if (event.key === 'ArrowRight') {
           if (dx <= 6) continue;
+          // Strongly stay inside the same horizontal Netflix rail when moving Left/Right
+          if (currentRail && candidateRail && currentRail !== candidateRail) continue;
           primary = dx;
           secondary = Math.abs(dy);
         } else if (event.key === 'ArrowLeft') {
           if (dx >= -6) continue;
+          if (currentRail && candidateRail && currentRail !== candidateRail) continue;
           primary = -dx;
           secondary = Math.abs(dy);
         } else if (event.key === 'ArrowDown') {
           if (dy <= 6) continue;
+          if (currentRail && candidateRail === currentRail) continue;
           primary = dy;
           secondary = Math.abs(dx);
         } else if (event.key === 'ArrowUp') {
           if (dy >= -6) continue;
+          if (currentRail && candidateRail === currentRail) continue;
           primary = -dy;
           secondary = Math.abs(dx);
         }
 
-        // Strongly favor alignment along the navigation axis for predictable TV rail movement
-        const score = primary + secondary * 2.6;
+        const crossWeight =
+          event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? 3.2 : 1.6;
+        const score = primary + secondary * crossWeight;
         if (score < bestScore) {
           bestScore = score;
           bestCandidate = candidate;
@@ -123,7 +163,11 @@ export function useSpatialNavigation({
 
       if (bestCandidate) {
         bestCandidate.focus({ preventScroll: true });
-        bestCandidate.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        bestCandidate.scrollIntoView({
+          behavior: 'smooth',
+          block: event.key === 'ArrowUp' || event.key === 'ArrowDown' ? 'center' : 'nearest',
+          inline: 'center',
+        });
       }
     };
 

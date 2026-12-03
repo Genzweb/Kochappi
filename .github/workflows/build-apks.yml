@@ -1,0 +1,79 @@
+name: Build KochappiMovies TV & Mobile APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_base_url:
+        description: "Live KochappiMovies HTTPS URL"
+        required: false
+        default: "https://ais-pre-642jzvhk4w6jjjdx7l3fkx-30257113714.asia-southeast1.run.app"
+  push:
+    branches: [ main, master ]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-apks.yml"
+
+jobs:
+  build-apks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Generate Android signing keystore (if not provided via Secrets)
+        working-directory: android-app/app
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          else
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias kochappi \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass kochappi2026 \
+              -keypass kochappi2026 \
+              -dname "CN=KochappiMovies, OU=App, O=KochappiMovies, C=IN"
+          fi
+
+      - name: Build Signed TV & Mobile Release APKs
+        working-directory: android-app
+        env:
+          APP_BASE_URL: ${{ github.event.inputs.app_base_url || vars.APP_BASE_URL || 'https://ais-pre-642jzvhk4w6jjjdx7l3fkx-30257113714.asia-southeast1.run.app' }}
+          ANDROID_KEYSTORE_PATH: release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'kochappi2026' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'kochappi' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'kochappi2026' }}
+        run: |
+          gradle assembleTvRelease assembleMobileRelease --no-daemon
+          mkdir -p ../apk-output
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk ../apk-output/KochappiMovies-TV.apk
+          cp app/build/outputs/apk/mobile/release/app-mobile-release.apk ../apk-output/KochappiMovies-Mobile.apk
+          ls -lh ../apk-output/
+
+      - name: Upload KochappiMovies TV APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KochappiMovies-TV-APK
+          path: apk-output/KochappiMovies-TV.apk
+          retention-days: 90
+
+      - name: Upload KochappiMovies Mobile APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KochappiMovies-Mobile-APK
+          path: apk-output/KochappiMovies-Mobile.apk
+          retention-days: 90

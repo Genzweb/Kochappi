@@ -1,31 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  FolderKanban,
-  Home,
-  Info,
-  Loader2,
-  Play,
-  RefreshCw,
-  Search,
-  Server,
-} from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
 import { ItemDetailModal } from './components/ItemDetailModal';
-import { LibraryBrowser } from './components/LibraryBrowser';
-import { MediaImage } from './components/MediaImage';
-import { MediaRail } from './components/MediaRail';
-import { SearchView } from './components/SearchView';
+import { MobileAppShell } from './components/MobileAppShell';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { ServerConnectScreen } from './components/ServerConnectScreen';
 import { ServerDrawer } from './components/ServerDrawer';
+import { SplashScreen } from './components/SplashScreen';
+import {
+  TvAppShell,
+  type LibraryRailData,
+  type NavDestination,
+} from './components/TvAppShell';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { resolveProfileAvatarSrc, WhoIsWatchingScreen } from './components/WhoIsWatchingScreen';
 import { useSpatialNavigation } from './hooks/useSpatialNavigation';
 import {
-  formatTicksToDuration,
-  getItemImageUrl,
+  clearPersistedSession,
   getLatestItems,
   getNextUpItems,
   getResumeItems,
   getUserViews,
-  getVideoQualityLabel,
+  restorePersistedSession,
 } from './services/jellyfinApi';
 import {
   PREVIEW_EPISODES,
@@ -33,14 +29,13 @@ import {
   PREVIEW_SESSION,
   PREVIEW_VIEWS,
 } from './services/previewLibrary';
+import { applyThemeToDocument, loadSavedThemeId, type ThemeId } from './themes/themes';
 import type { JellyfinItem, JellyfinSession } from './types/jellyfin';
-
-type NavDestination = 'home' | 'movies' | 'shows' | 'libraries' | 'search';
-
-interface LibraryRailData {
-  view: JellyfinItem;
-  items: JellyfinItem[];
-}
+import {
+  applyEditionMetadata,
+  detectInitialEdition,
+  type AppEdition,
+} from './utils/appEdition';
 
 const BITRATE_STORAGE_KEY = 'kino_default_bitrate';
 
@@ -56,8 +51,20 @@ function loadDefaultBitrate(): number {
 }
 
 export default function App() {
+  const [edition, setEdition] = useState<AppEdition>(() => detectInitialEdition());
+  // Video splash screen plays on TV version launch; Mobile version opens directly
+  const [showSplash, setShowSplash] = useState<boolean>(() => detectInitialEdition() === 'tv');
   const [session, setSession] = useState<JellyfinSession | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [showWhoIsWatching, setShowWhoIsWatching] = useState(false);
   const [showConnectOverlay, setShowConnectOverlay] = useState(false);
+  const [prefillAccount, setPrefillAccount] = useState<{
+    username?: string;
+    serverUrl?: string;
+  } | null>(null);
+
+  const [themeId, setThemeId] = useState<ThemeId>(() => loadSavedThemeId());
+  const [avatarVersion, setAvatarVersion] = useState(0);
 
   const [nav, setNav] = useState<NavDestination>('home');
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
@@ -77,6 +84,52 @@ export default function App() {
   } | null>(null);
   const [showServerDrawer, setShowServerDrawer] = useState(false);
   const [defaultMaxBitrate, setDefaultMaxBitrate] = useState<number>(loadDefaultBitrate);
+
+  // Sync document title, PWA manifest (/manifest-tv vs /manifest-mobile), and browser navigation
+  useEffect(() => {
+    applyEditionMetadata(edition, false);
+  }, [edition]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = detectInitialEdition();
+      setEdition(next);
+      applyEditionMetadata(next, false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleChangeEdition = useCallback((next: AppEdition) => {
+    setEdition(next);
+    applyEditionMetadata(next, true);
+    setShowServerDrawer(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  // Apply active theme CSS variables immediately and whenever changed
+  useEffect(() => {
+    applyThemeToDocument(themeId);
+  }, [themeId]);
+
+  // Restore persistent encrypted HttpOnly cookie session on app boot
+  useEffect(() => {
+    let cancelled = false;
+    void restorePersistedSession()
+      .then((restored) => {
+        if (cancelled) return;
+        if (restored) {
+          setSession(restored);
+          setShowWhoIsWatching(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSessionReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleBitrateChange = (bitrate: number) => {
     setDefaultMaxBitrate(bitrate);
@@ -138,7 +191,7 @@ export default function App() {
 
       setLibraryRails(latestRails.filter((r) => r.items.length > 0));
     } catch (err) {
-      setHomeError(err instanceof Error ? err.message : 'Unable to load Jellyfin home libraries.');
+      setHomeError(err instanceof Error ? err.message : 'Unable to load home libraries.');
     } finally {
       setLoadingHome(false);
     }
@@ -154,10 +207,7 @@ export default function App() {
   const heroCandidates = useMemo(() => {
     const seen = new Set<string>();
     const list: JellyfinItem[] = [];
-    const pool = [
-      ...libraryRails.flatMap((r) => r.items),
-      ...resumeItems,
-    ];
+    const pool = [...libraryRails.flatMap((r) => r.items), ...resumeItems];
     for (const item of pool) {
       if (seen.has(item.Id)) continue;
       if (item.Type === 'Movie' || item.Type === 'Series') {
@@ -175,13 +225,51 @@ export default function App() {
     }
   }, [heroCandidates.length, heroIndex]);
 
-  const activeHero = heroCandidates[heroIndex] ?? null;
+  // Gentle Hero Spotlight auto-rotation when idle on Home
+  useEffect(() => {
+    if (
+      showSplash ||
+      !session ||
+      showWhoIsWatching ||
+      showConnectOverlay ||
+      nav !== 'home' ||
+      detailItem ||
+      playingState ||
+      showServerDrawer ||
+      heroCandidates.length <= 1
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setHeroIndex((prev) => (prev + 1) % heroCandidates.length);
+    }, 9500);
+    return () => window.clearInterval(timer);
+  }, [
+    showSplash,
+    session,
+    showWhoIsWatching,
+    showConnectOverlay,
+    nav,
+    detailItem,
+    playingState,
+    showServerDrawer,
+    heroCandidates.length,
+  ]);
 
-  // TV Remote / Keyboard Spatial Navigation
+  // Android TV & 10-foot Spatial D-pad Navigation
   const hasModal = Boolean(detailItem || showServerDrawer);
   useSpatialNavigation({
-    enabled: !playingState,
+    enabled: !showSplash && !playingState && (edition === 'tv' || !session || showWhoIsWatching),
     scopeSelector: hasModal ? '[data-modal-scope="true"]' : undefined,
+    autoFocusKey:
+      detailItem?.Id ??
+      (showServerDrawer
+        ? 'server-drawer'
+        : showWhoIsWatching
+          ? 'who-is-watching'
+          : showConnectOverlay || !session
+            ? 'login-screen'
+            : edition),
     onBack: () => {
       if (detailItem) {
         setDetailItem(null);
@@ -189,6 +277,7 @@ export default function App() {
         setShowServerDrawer(false);
       } else if (showConnectOverlay && session) {
         setShowConnectOverlay(false);
+        setPrefillAccount(null);
       } else if (nav !== 'home') {
         setNav('home');
       }
@@ -215,444 +304,196 @@ export default function App() {
     }
   };
 
-  // Show Server Connect Screen on first arrival or when switching servers
-  if (!session || showConnectOverlay) {
-    return (
-      <ServerConnectScreen
-        onAuthenticated={(newSession) => {
-          setSession(newSession);
-          setShowConnectOverlay(false);
-          setNav('home');
-        }}
-        onEnterPreview={() => {
-          setSession(PREVIEW_SESSION);
-          setShowConnectOverlay(false);
-          setNav('home');
-        }}
-        onCancel={session ? () => setShowConnectOverlay(false) : undefined}
-      />
-    );
-  }
+  const handleSignOut = async () => {
+    setShowServerDrawer(false);
+    setShowWhoIsWatching(false);
+    setShowConnectOverlay(false);
+    setPrefillAccount(null);
+    await clearPersistedSession();
+    setSession(null);
+  };
 
-  const heroBackdrop = activeHero
-    ? getItemImageUrl(session, activeHero, 'Backdrop', 1600) ??
-      getItemImageUrl(session, activeHero, 'Primary', 1200)
-    : null;
-  const heroQuality = activeHero ? getVideoQualityLabel(activeHero) : null;
-  const heroMetaParts = activeHero
-    ? [
-        activeHero.ProductionYear ? String(activeHero.ProductionYear) : null,
-        activeHero.OfficialRating ?? null,
-        activeHero.RunTimeTicks && activeHero.Type === 'Movie'
-          ? formatTicksToDuration(activeHero.RunTimeTicks)
-          : null,
-        activeHero.CommunityRating ? `${activeHero.CommunityRating.toFixed(1)} ★` : null,
-        heroQuality,
-      ].filter((v): v is string => Boolean(v))
-    : [];
+  const userAvatarSrc =
+    session && avatarVersion >= 0
+      ? resolveProfileAvatarSrc(session, session.userId, session.userPrimaryImageTag)
+      : null;
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-[#F4F4F6] flex flex-col pb-20 md:pb-10">
-      {/* Desktop / Smart TV Top Bar: Strict 3-Zone Contract separated by gap-8 */}
-      <header className="hidden md:flex sticky top-0 z-30 items-center justify-between gap-8 px-8 lg:px-12 h-16 bg-[#08090C]/90 backdrop-blur-md border-b border-white/[0.07]">
-        {/* Zone 1: Single-element Brand Logo */}
-        <button
-          type="button"
-          data-focusable="true"
-          onClick={() => setNav('home')}
-          aria-label="KochappiMovies Home"
-          className="flex items-center shrink-0 rounded-lg focus:outline-none cursor-pointer"
+    <>
+      {/* Animated Splash Video on Launch (TV Version) */}
+      <AnimatePresence>
+        {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
+      </AnimatePresence>
+
+      <OfflineIndicator />
+
+      {/* Brief loading shield if /api/session is still resolving */}
+      {!sessionReady && !session ? (
+        <div
+          className="min-h-screen w-full flex items-center justify-center"
+          style={{ backgroundColor: 'var(--theme-bg)' }}
         >
-          <img
-            src="/assets/aistudio/file_000000005c08820895dd51affaca556f_97377975.png"
-            alt="KochappiMovies"
-            referrerPolicy="no-referrer"
-            className="h-9 w-auto object-contain"
-          />
-        </button>
-
-        {/* Zone 2: 5 concise single-line text nav links */}
-        <nav className="flex items-center gap-7 text-sm font-medium">
-          {(
-            [
-              ['home', 'Home'],
-              ['movies', 'Movies'],
-              ['shows', 'Shows'],
-              ['libraries', 'Libraries'],
-              ['search', 'Search'],
-            ] as const
-          ).map(([key, label]) => {
-            const active = nav === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                data-focusable="true"
-                onClick={() => {
-                  setNav(key);
-                  if (key === 'libraries') setSelectedLibraryId(null);
-                }}
-                className={`min-h-[40px] py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'border-[#E5A93B] text-white'
-                    : 'border-transparent text-[#9DA3B0] hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            data-focusable="true"
-            onClick={() => setShowServerDrawer(true)}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#181B22] hover:bg-[#232732] border border-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer max-w-[180px] truncate"
-          >
-            {session.mode === 'preview' ? 'Connect Server' : session.serverName}
-          </button>
+          <Loader2 className="h-7 w-7 animate-spin" style={{ color: 'var(--theme-accent)' }} />
         </div>
-      </header>
-
-      {/* Mobile Compact Header (non-sticky so fixed bottom nav stays strictly under 15% cap) */}
-      <header className="flex md:hidden items-center justify-between gap-4 px-5 h-13 border-b border-white/[0.06] bg-[#08090C]">
-        <button
-          type="button"
-          onClick={() => setNav('home')}
-          aria-label="KochappiMovies Home"
-          className="flex items-center shrink-0"
-        >
-          <img
-            src="/assets/aistudio/file_000000005c08820895dd51affaca556f_97377975.png"
-            alt="KochappiMovies"
-            referrerPolicy="no-referrer"
-            className="h-8 w-auto object-contain"
-          />
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowServerDrawer(true)}
-          className="min-h-[44px] px-3 text-xs font-medium text-[#E5A93B] whitespace-nowrap shrink-0 truncate max-w-[180px]"
-        >
-          {session.mode === 'preview' ? 'Connect Server' : session.serverName}
-        </button>
-      </header>
-
-      {/* Main Content Workspace */}
-      <main className="flex-1">
-        {nav === 'home' && (
-          <div className="space-y-10 pb-10">
-            {/* Hero Cinema Spotlight */}
-            {activeHero ? (
-              <section className="relative w-full min-h-[460px] sm:min-h-[520px] lg:min-h-[580px] flex items-end overflow-hidden border-b border-white/[0.06]">
-                <div className="absolute inset-0">
-                  <MediaImage
-                    src={heroBackdrop}
-                    alt={activeHero.Name}
-                    loading="eager"
-                    className="h-full w-full"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/55 to-black/25" />
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#08090C]/90 via-[#08090C]/45 to-transparent" />
-                </div>
-
-                <div className="relative z-10 w-full px-5 sm:px-8 lg:px-12 pb-10 pt-24 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
-                  <div className="max-w-2xl space-y-4">
-                    <p className="text-xs font-medium text-[#E5A93B]">
-                      {activeHero.Type === 'Series' ? 'Featured Series' : 'Featured Film'}
-                      {activeHero.Genres?.length ? ` · ${activeHero.Genres.slice(0, 2).join(' / ')}` : ''}
-                    </p>
-
-                    <h1 className="font-display text-3xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-white leading-[1.08]">
-                      {activeHero.Name}
-                    </h1>
-
-                    {heroMetaParts.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#D6DAE4] tabular-nums">
-                        {heroMetaParts.map((part, idx) => (
-                          <span key={`${part}-${idx}`} className="inline-flex items-center gap-2.5">
-                            {idx > 0 && (
-                              <span aria-hidden="true" className="text-white/35">
-                                ·
-                              </span>
-                            )}
-                            <span>{part}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {activeHero.Overview && (
-                      <p className="text-sm sm:text-base text-[#C8CDD8] line-clamp-2 sm:line-clamp-3 leading-relaxed max-w-xl">
-                        {activeHero.Overview}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        data-focusable="true"
-                        onClick={() => {
-                          if (activeHero.Type === 'Series') {
-                            setDetailItem(activeHero);
-                          } else {
-                            handleOpenPlayer(
-                              activeHero,
-                              activeHero.UserData?.PlaybackPositionTicks
-                            );
-                          }
-                        }}
-                        className="min-h-[48px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#E5A93B] hover:bg-[#F0BC58] text-[#08090C] font-semibold text-sm px-6 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                        <span>
-                          {activeHero.Type === 'Series'
-                            ? 'Browse Episodes'
-                            : (activeHero.UserData?.PlayedPercentage ?? 0) > 2
-                              ? 'Resume'
-                              : 'Play Now'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-focusable="true"
-                        onClick={() => setDetailItem(activeHero)}
-                        className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 text-white font-medium text-sm px-5 py-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Info className="h-4 w-4" aria-hidden="true" />
-                        <span>Details</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Hero Spotlight Switcher */}
-                  {heroCandidates.length > 1 && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      {heroCandidates.map((cand, idx) => (
-                        <button
-                          key={cand.Id}
-                          type="button"
-                          data-focusable="true"
-                          onClick={() => setHeroIndex(idx)}
-                          aria-label={`Spotlight ${cand.Name}`}
-                          className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                            idx === heroIndex
-                              ? 'bg-white text-[#08090C]'
-                              : 'bg-white/10 text-[#C8CDD8] hover:bg-white/20'
-                          }`}
-                        >
-                          {idx + 1}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            ) : loadingHome ? (
-              <div className="h-[460px] flex items-center justify-center gap-2 text-sm text-[#9DA3B0]">
-                <Loader2 className="h-5 w-5 animate-spin text-[#E5A93B]" />
-                <span>Loading your Jellyfin libraries…</span>
-              </div>
-            ) : null}
-
-            {homeError && (
-              <div className="mx-5 sm:mx-8 lg:mx-12 rounded-xl bg-red-500/10 border border-red-500/25 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-                <p className="text-sm text-red-200">{homeError}</p>
-                <button
-                  type="button"
-                  data-focusable="true"
-                  onClick={() => void loadHomeData(session)}
-                  className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Retry</span>
-                </button>
-              </div>
-            )}
-
-            {/* Continue Watching Rail */}
-            <MediaRail
-              title="Continue Watching"
-              subtitle="Pick up where you left off across TV and mobile"
-              items={resumeItems}
+      ) : !session || showConnectOverlay ? (
+        /* Two-Step Server Validation -> Password or Link with Code Login Screen */
+        <ServerConnectScreen
+          key={`${prefillAccount?.serverUrl ?? ''}-${prefillAccount?.username ?? ''}`}
+          edition={edition}
+          onChangeEdition={handleChangeEdition}
+          prefillUsername={prefillAccount?.username}
+          prefillServerUrl={prefillAccount?.serverUrl ?? session?.serverUrl}
+          onAuthenticated={(newSession) => {
+            setSession(newSession);
+            setShowConnectOverlay(false);
+            setPrefillAccount(null);
+            setShowWhoIsWatching(true);
+            setNav('home');
+          }}
+          onEnterPreview={() => {
+            setSession(PREVIEW_SESSION);
+            setShowConnectOverlay(false);
+            setPrefillAccount(null);
+            setShowWhoIsWatching(true);
+            setNav('home');
+          }}
+          onCancel={
+            session
+              ? () => {
+                  setShowConnectOverlay(false);
+                  setPrefillAccount(null);
+                }
+              : undefined
+          }
+        />
+      ) : showWhoIsWatching ? (
+        /* Who's Watching? Profile Selector + Custom Profile Photo Upload */
+        <WhoIsWatchingScreen
+          session={session}
+          avatarVersion={avatarVersion}
+          onSelectProfile={() => setShowWhoIsWatching(false)}
+          onSwitchAccount={(targetUsername) => {
+            setPrefillAccount({
+              username: targetUsername,
+              serverUrl: session.serverUrl,
+            });
+            setShowConnectOverlay(true);
+          }}
+          onAvatarUpdated={() => setAvatarVersion((v) => v + 1)}
+        />
+      ) : (
+        <>
+          {/* Completely Separate TV Version (/tv) vs Mobile Version (/mobile) Shells */}
+          {edition === 'tv' ? (
+            <TvAppShell
               session={session}
-              variant="landscape"
-              onSelect={(item) => setDetailItem(item)}
-              onPlayDirect={(item) =>
-                handleOpenPlayer(item, item.UserData?.PlaybackPositionTicks)
-              }
+              userAvatarSrc={userAvatarSrc}
+              nav={nav}
+              setNav={setNav}
+              selectedLibraryId={selectedLibraryId}
+              setSelectedLibraryId={setSelectedLibraryId}
+              views={views}
+              resumeItems={resumeItems}
+              nextUpItems={nextUpItems}
+              libraryRails={libraryRails}
+              heroCandidates={heroCandidates}
+              heroIndex={heroIndex}
+              setHeroIndex={setHeroIndex}
+              loadingHome={loadingHome}
+              homeError={homeError}
+              onRetryHome={() => void loadHomeData(session)}
+              onSelectItem={(item) => setDetailItem(item)}
+              onPlayItem={(item, startTicks) => handleOpenPlayer(item, startTicks)}
+              onOpenSettings={() => setShowServerDrawer(true)}
+              onOpenWhoIsWatching={() => setShowWhoIsWatching(true)}
+              onSwitchEdition={() => handleChangeEdition('mobile')}
             />
-
-            {/* Next Up TV Rail */}
-            <MediaRail
-              title="Next Up"
-              subtitle="Upcoming episodes in your active series"
-              items={nextUpItems}
+          ) : (
+            <MobileAppShell
               session={session}
-              variant="landscape"
-              onSelect={(item) => setDetailItem(item)}
-              onPlayDirect={(item) =>
-                handleOpenPlayer(item, item.UserData?.PlaybackPositionTicks)
-              }
+              userAvatarSrc={userAvatarSrc}
+              nav={nav}
+              setNav={setNav}
+              selectedLibraryId={selectedLibraryId}
+              setSelectedLibraryId={setSelectedLibraryId}
+              views={views}
+              resumeItems={resumeItems}
+              nextUpItems={nextUpItems}
+              libraryRails={libraryRails}
+              heroCandidates={heroCandidates}
+              heroIndex={heroIndex}
+              setHeroIndex={setHeroIndex}
+              loadingHome={loadingHome}
+              homeError={homeError}
+              onRetryHome={() => void loadHomeData(session)}
+              onSelectItem={(item) => setDetailItem(item)}
+              onPlayItem={(item, startTicks) => handleOpenPlayer(item, startTicks)}
+              onOpenSettings={() => setShowServerDrawer(true)}
+              onOpenWhoIsWatching={() => setShowWhoIsWatching(true)}
+              onSwitchEdition={() => handleChangeEdition('tv')}
             />
+          )}
 
-            {/* Per-Library Latest Added Rails */}
-            {libraryRails.map(({ view, items }) => (
-              <MediaRail
-                key={view.Id}
-                title={`Recently Added in ${view.Name}`}
-                items={items}
+          {/* Animated Item Detail & Cast Biography Modal */}
+          <AnimatePresence>
+            {detailItem && (
+              <ItemDetailModal
+                item={detailItem}
                 session={session}
-                variant="poster"
-                onSelect={(item) => setDetailItem(item)}
-                onSeeAll={() => {
-                  setSelectedLibraryId(view.Id);
-                  setNav('libraries');
+                onClose={() => setDetailItem(null)}
+                onPlay={(target, startTicks) => handleOpenPlayer(target, startTicks)}
+                onSelectItem={(next) => setDetailItem(next)}
+                onItemMutated={handleItemMutated}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* Account, App Version, Themes & Playback Settings Drawer */}
+          {showServerDrawer && (
+            <ServerDrawer
+              session={session}
+              edition={edition}
+              onChangeEdition={handleChangeEdition}
+              avatarVersion={avatarVersion}
+              activeThemeId={themeId}
+              onChangeTheme={(nextTheme) => setThemeId(nextTheme)}
+              defaultMaxBitrate={defaultMaxBitrate}
+              onChangeMaxBitrate={handleBitrateChange}
+              onOpenWhoIsWatching={() => {
+                setShowServerDrawer(false);
+                setShowWhoIsWatching(true);
+              }}
+              onSwitchServer={() => {
+                setShowServerDrawer(false);
+                setPrefillAccount({ serverUrl: session.serverUrl });
+                setShowConnectOverlay(true);
+              }}
+              onSignOut={() => void handleSignOut()}
+              onClose={() => setShowServerDrawer(false)}
+            />
+          )}
+
+          {/* Fullscreen Cinema Video Player */}
+          <AnimatePresence>
+            {playingState && (
+              <VideoPlayerModal
+                item={playingState.item}
+                session={session}
+                startPositionTicks={playingState.startTicks}
+                defaultMaxBitrate={defaultMaxBitrate}
+                onClose={handleClosePlayer}
+                onSwitchItem={(nextItem, startTicks) =>
+                  setPlayingState({ item: nextItem, startTicks })
+                }
+                onRequestServerConnect={() => {
+                  setPlayingState(null);
+                  setShowConnectOverlay(true);
                 }}
               />
-            ))}
-
-            {!loadingHome &&
-              resumeItems.length === 0 &&
-              nextUpItems.length === 0 &&
-              libraryRails.length === 0 &&
-              !homeError && (
-                <div className="px-6 py-20 text-center space-y-2">
-                  <p className="text-base font-medium text-white">Your Jellyfin library is empty</p>
-                  <p className="text-sm text-[#9DA3B0]">
-                    Add media folders in your Jellyfin Dashboard and refresh to browse them here.
-                  </p>
-                </div>
-              )}
-          </div>
-        )}
-
-        {nav === 'movies' && (
-          <LibraryBrowser
-            session={session}
-            views={views}
-            filterType="Movie"
-            title="Movies"
-            onSelectItem={(item) => setDetailItem(item)}
-          />
-        )}
-
-        {nav === 'shows' && (
-          <LibraryBrowser
-            session={session}
-            views={views}
-            filterType="Series"
-            title="TV Shows"
-            onSelectItem={(item) => setDetailItem(item)}
-          />
-        )}
-
-        {nav === 'libraries' && (
-          <LibraryBrowser
-            session={session}
-            views={views}
-            initialLibraryId={selectedLibraryId}
-            title="Libraries"
-            onSelectItem={(item) => setDetailItem(item)}
-          />
-        )}
-
-        {nav === 'search' && (
-          <SearchView session={session} onSelectItem={(item) => setDetailItem(item)} />
-        )}
-      </main>
-
-      {/* Mobile Fixed Bottom Navigation Bar (4 evenly distributed thumb-zone destinations, 64px height) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D0F14]/95 backdrop-blur-md border-t border-white/[0.08] pb-safe"
-      >
-        <div className="grid grid-cols-4 items-center h-16">
-          {(
-            [
-              { key: 'home', label: 'Home', icon: Home },
-              { key: 'libraries', label: 'Libraries', icon: FolderKanban },
-              { key: 'search', label: 'Search', icon: Search },
-              { key: 'server', label: 'Server', icon: Server },
-            ] as const
-          ).map(({ key, label, icon: Icon }) => {
-            const active =
-              key === 'server'
-                ? showServerDrawer
-                : nav === key || (key === 'libraries' && (nav === 'movies' || nav === 'shows'));
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  if (key === 'server') {
-                    setShowServerDrawer(true);
-                  } else {
-                    setNav(key);
-                    if (key === 'libraries') setSelectedLibraryId(null);
-                  }
-                }}
-                className={`min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors ${
-                  active ? 'text-[#E5A93B]' : 'text-[#9DA3B0]'
-                }`}
-              >
-                <Icon className="h-5 w-5" aria-hidden="true" />
-                <span className="text-[11px] font-medium tracking-tight leading-none">{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-
-      {/* Item Detail Modal / Bottom Sheet */}
-      {detailItem && (
-        <ItemDetailModal
-          item={detailItem}
-          session={session}
-          onClose={() => setDetailItem(null)}
-          onPlay={(target, startTicks) => handleOpenPlayer(target, startTicks)}
-          onSelectItem={(next) => setDetailItem(next)}
-          onItemMutated={handleItemMutated}
-        />
+            )}
+          </AnimatePresence>
+        </>
       )}
-
-      {/* Server & Preferences Drawer */}
-      {showServerDrawer && (
-        <ServerDrawer
-          session={session}
-          defaultMaxBitrate={defaultMaxBitrate}
-          onChangeMaxBitrate={handleBitrateChange}
-          onSwitchServer={() => {
-            setShowServerDrawer(false);
-            setShowConnectOverlay(true);
-          }}
-          onSignOut={() => {
-            setShowServerDrawer(false);
-            setSession(null);
-            setShowConnectOverlay(false);
-          }}
-          onClose={() => setShowServerDrawer(false)}
-        />
-      )}
-
-      {/* Fullscreen Cinema Video Player */}
-      {playingState && (
-        <VideoPlayerModal
-          item={playingState.item}
-          session={session}
-          startPositionTicks={playingState.startTicks}
-          defaultMaxBitrate={defaultMaxBitrate}
-          onClose={handleClosePlayer}
-          onRequestServerConnect={() => {
-            setPlayingState(null);
-            setShowConnectOverlay(true);
-          }}
-        />
-      )}
-    </div>
+    </>
   );
 }

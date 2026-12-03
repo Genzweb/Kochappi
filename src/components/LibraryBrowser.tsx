@@ -172,7 +172,7 @@ export function LibraryBrowser({
         {/* Interactive Filter & Sort Controls */}
         <div className="flex flex-wrap items-center gap-3">
           {/* Status Segmented Control */}
-          <div className="inline-flex items-center p-1 rounded-xl bg-[#12141A] border border-white/[0.08]">
+          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--theme-surface)] border border-white/[0.08]">
             {(
               [
                 ['all', 'All'],
@@ -185,10 +185,13 @@ export function LibraryBrowser({
                 type="button"
                 data-focusable="true"
                 onClick={() => setStatusFilter(key)}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                style={
                   statusFilter === key
-                    ? 'bg-[#E5A93B] text-[#08090C]'
-                    : 'text-[#9DA3B0] hover:text-white'
+                    ? { backgroundColor: 'var(--theme-accent)', color: 'var(--theme-accent-fg)' }
+                    : undefined
+                }
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  statusFilter === key ? '' : 'text-[#9DA3B0] hover:text-white'
                 }`}
               >
                 {label}
@@ -205,7 +208,7 @@ export function LibraryBrowser({
             data-focusable="true"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="min-h-[48px] px-3.5 py-2 rounded-xl bg-[#12141A] border border-white/[0.08] text-xs font-medium text-white focus:outline-none focus:border-[#E5A93B] cursor-pointer"
+            className="min-h-[48px] px-3.5 py-2 rounded-xl bg-[var(--theme-surface)] border border-white/[0.08] text-xs font-medium text-white focus:outline-none focus:border-[var(--theme-accent)] cursor-pointer"
           >
             <option value="DateCreated">Recently Added</option>
             <option value="SortName">Title A–Z</option>
@@ -224,7 +227,7 @@ export function LibraryBrowser({
                 data-focusable="true"
                 value={selectedGenre}
                 onChange={(e) => setSelectedGenre(e.target.value)}
-                className="min-h-[48px] px-3.5 py-2 rounded-xl bg-[#12141A] border border-white/[0.08] text-xs font-medium text-white focus:outline-none focus:border-[#E5A93B] cursor-pointer"
+                className="min-h-[48px] px-3.5 py-2 rounded-xl bg-[var(--theme-surface)] border border-white/[0.08] text-xs font-medium text-white focus:outline-none focus:border-[var(--theme-accent)] cursor-pointer"
               >
                 <option value="all">All Genres</option>
                 {genres.map((genre) => (
@@ -238,16 +241,17 @@ export function LibraryBrowser({
         </div>
       </div>
 
-      {/* Jellyfin Library View Selector */}
+      {/* Library View Selector */}
       {showLibraryTabs && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-white/[0.08]">
           <button
             type="button"
             data-focusable="true"
             onClick={() => setSelectedLibraryId('all')}
+            style={selectedLibraryId === 'all' ? { borderColor: 'var(--theme-accent)' } : undefined}
             className={`min-h-[44px] px-3 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               selectedLibraryId === 'all'
-                ? 'border-[#E5A93B] text-white'
+                ? 'text-white'
                 : 'border-transparent text-[#9DA3B0] hover:text-white'
             }`}
           >
@@ -259,9 +263,12 @@ export function LibraryBrowser({
               type="button"
               data-focusable="true"
               onClick={() => setSelectedLibraryId(view.Id)}
+              style={
+                selectedLibraryId === view.Id ? { borderColor: 'var(--theme-accent)' } : undefined
+              }
               className={`min-h-[44px] px-3 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedLibraryId === view.Id
-                  ? 'border-[#E5A93B] text-white'
+                  ? 'text-white'
                   : 'border-transparent text-[#9DA3B0] hover:text-white'
               }`}
             >
@@ -330,7 +337,7 @@ export function LibraryBrowser({
                 onClick={() => onSelectItem(item)}
                 className="group text-left rounded-xl focus:outline-none transition-transform duration-150 hover:scale-[1.02] focus-visible:scale-[1.03] cursor-pointer"
               >
-                <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#12141A] border border-white/[0.08]">
+                <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[var(--theme-surface)] border border-white/[0.08]">
                   <MediaImage
                     src={poster}
                     alt={item.Name}
@@ -340,7 +347,8 @@ export function LibraryBrowser({
                   {item.UserData?.Played && (
                     <span
                       title="Watched"
-                      className="absolute top-2.5 right-2.5 h-6 w-6 rounded-full bg-[#08090C]/80 border border-white/15 text-[#E5A93B] flex items-center justify-center"
+                      style={{ color: 'var(--theme-accent)' }}
+                      className="absolute top-2.5 right-2.5 h-6 w-6 rounded-full bg-[var(--theme-bg)]/80 border border-white/15 flex items-center justify-center"
                     >
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
@@ -349,9 +357,10 @@ export function LibraryBrowser({
                     (item.UserData?.PlayedPercentage ?? 0) < 98 && (
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
                         <div
-                          className="h-full bg-[#E5A93B]"
+                          className="h-full"
                           style={{
                             width: `${Math.max(4, item.UserData?.PlayedPercentage ?? 0)}%`,
+                            backgroundColor: 'var(--theme-accent)',
                           }}
                         />
                       </div>
@@ -375,7 +384,7 @@ export function LibraryBrowser({
 
       {loading && items.length > 0 && (
         <div className="flex justify-center pt-4">
-          <Loader2 className="h-5 w-5 animate-spin text-[#E5A93B]" />
+          <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--theme-accent)' }} />
         </div>
       )}
     </div>

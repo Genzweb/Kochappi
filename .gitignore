@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+.session-key
+*.keystore
+apk-output/
+android-app/.gradle/
+android-app/app/build/
+android-app/local.properties

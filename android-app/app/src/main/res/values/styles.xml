@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KochappiMovies" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#050C1B</item>
+        <item name="android:colorPrimary">#00DFC2</item>
+        <item name="android:colorPrimaryDark">#050C1B</item>
+        <item name="android:statusBarColor">#050C1B</item>
+        <item name="android:navigationBarColor">#050C1B</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+</resources>
